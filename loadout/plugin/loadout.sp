@@ -16,7 +16,7 @@
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.1.0"
+#define PLUGIN_VERSION "1.1.1"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -582,9 +582,14 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 	}
 
 	// Collect first, then swap: swapping changes the weapon list.
+	// Knives are handled separately so the player always ends up with exactly one.
 	int weapons[64];
 	int indexes[64];
 	int found = 0;
+	int knives[8];
+	int knifeCount = 0;
+	bool knifeActive = false;
+	int active = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
 	int size = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
 	for (int i = 0; i < size && found < sizeof(weapons); i++)
 	{
@@ -595,17 +600,22 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 		}
 
 		int def = GetEntProp(weapon, Prop_Send, "m_iItemDefinitionIndex");
-		bool knife = IsKnifeDefIndex(def);
+		if (IsKnifeDefIndex(def))
+		{
+			if (knifeCount < sizeof(knives))
+			{
+				knives[knifeCount++] = weapon;
+				if (weapon == active) knifeActive = true;
+			}
+			continue;
+		}
+
 		int index = IndexByDefIndex(def);
-		bool wanted = false;
-		if (knife)
+		if (index < 0)
 		{
-			wanted = knifeChanged;
+			continue;
 		}
-		else if (index >= 0)
-		{
-			wanted = (index < 32) ? (maskLo & (1 << index)) != 0 : (maskHi & (1 << (index - 32))) != 0;
-		}
+		bool wanted = (index < 32) ? (maskLo & (1 << index)) != 0 : (maskHi & (1 << (index - 32))) != 0;
 		if (!wanted)
 		{
 			continue;
@@ -619,13 +629,43 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 		}
 
 		weapons[found] = weapon;
-		indexes[found] = knife ? -1 : index;
+		indexes[found] = index;
 		found++;
 	}
 
 	for (int i = 0; i < found; i++)
 	{
 		SwapWeapon(client, weapons[i], indexes[i]);
+	}
+
+	// Knife: remove every knife the player has, then give exactly one.
+	if (knifeCount > 0 && (knifeChanged || knifeCount > 1))
+	{
+		for (int i = 0; i < knifeCount; i++)
+		{
+			RemovePlayerItem(client, knives[i]);
+			AcceptEntityInput(knives[i], "KillHierarchy");
+		}
+		// The weapons plugin turns this into the player's chosen knife.
+		int knife = GivePlayerItem(client, "weapon_knife");
+		if (knife != -1)
+		{
+			found++;
+			int knifeRef = EntIndexToEntRef(knife);
+
+			DataPack checkPack;
+			CreateDataTimer(0.3, Timer_SingleKnife, checkPack, TIMER_FLAG_NO_MAPCHANGE);
+			checkPack.WriteCell(GetClientUserId(client));
+			checkPack.WriteCell(knifeRef);
+
+			if (knifeActive)
+			{
+				DataPack selectPack;
+				CreateDataTimer(0.1, Timer_SelectWeapon, selectPack, TIMER_FLAG_NO_MAPCHANGE);
+				selectPack.WriteCell(GetClientUserId(client));
+				selectPack.WriteCell(knifeRef);
+			}
+		}
 	}
 
 	if (found > 0)
@@ -639,7 +679,36 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 	return Plugin_Stop;
 }
 
-// index = entry in g_Columns, or -1 for the knife.
+// Safety net: if anything left the player with more than one knife, keep
+// only the one we just gave.
+public Action Timer_SingleKnife(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int keep = EntRefToEntIndex(pack.ReadCell());
+	if (client <= 0 || !IsClientInGame(client) || !IsPlayerAlive(client) || keep == INVALID_ENT_REFERENCE)
+	{
+		return Plugin_Stop;
+	}
+
+	int size = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+	for (int i = 0; i < size; i++)
+	{
+		int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+		if (weapon <= MaxClients || weapon == keep || !IsValidEntity(weapon))
+		{
+			continue;
+		}
+		if (IsKnifeDefIndex(GetEntProp(weapon, Prop_Send, "m_iItemDefinitionIndex")))
+		{
+			RemovePlayerItem(client, weapon);
+			AcceptEntityInput(weapon, "KillHierarchy");
+		}
+	}
+	return Plugin_Stop;
+}
+
+// index = entry in g_Columns (not used for knives; see Timer_RefreshWeapons).
 void SwapWeapon(int client, int weapon, int index)
 {
 	bool wasActive = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
