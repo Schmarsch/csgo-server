@@ -25,6 +25,13 @@ const full = {
 const code = c.encode(full);
 assert.deepEqual(c.decode(code), full);
 
+// spawn weapons: set, cleared, and left out
+const withSpawn = { ...full, spawn: { primary: 1, secondary: 11 } };
+assert.deepEqual(c.decode(c.encode(withSpawn)), withSpawn);
+const cleared = { ...full, spawn: { primary: null, secondary: null } };
+assert.deepEqual(c.decode(c.encode(cleared)), cleared);
+assert.equal(c.decode(code).spawn, undefined);
+
 // every weapon slot (worst case size) still splits into chat-sized commands
 const all = { weapons: [], knife: "random", glovesT: full.glovesT, glovesCT: full.glovesCT };
 for (let i = 0; i <= 52; i++) all.weapons.push({ index: i, paint: 1000 + i, float: 0.5, seed: 500, stattrak: i % 2 === 0 });

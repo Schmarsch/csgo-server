@@ -15,6 +15,8 @@
 //                seed   u16 big-endian, 0xFFFF = random
 //   0xF0         knife type: u8 (weapon list index 33..52, 0 = default, 0xFF = random)
 //   0xF1 / 0xF2  gloves for T / CT: defindex u16, paint u16, wear u8 (0..100)
+//   0xF3         spawn weapons (deathmatch): primary u8, secondary u8
+//                (weapon list index, 0xFF = none)
 //
 // The byte string is base64url encoded (no padding) and split into parts of
 // at most PART_LEN characters, sent as:  !lo <part>/<total> <data>
@@ -24,6 +26,8 @@ export const PART_LEN = 100;
 export const TAG_KNIFE = 0xf0;
 export const TAG_GLOVES_T = 0xf1;
 export const TAG_GLOVES_CT = 0xf2;
+export const TAG_SPAWN = 0xf3;
+export const SPAWN_NONE = 0xff;
 export const SEED_RANDOM = 0xffff;
 export const KNIFE_DEFAULT = 0;
 export const KNIFE_RANDOM = 0xff;
@@ -76,7 +80,10 @@ const clampWear = (f) => Math.max(0, Math.min(100, Math.round(Number(f) * 100)))
  *   knife: null | 0 | 33..52 | "random",
  *   glovesT: null | { def, paint, float },
  *   glovesCT: null | { def, paint, float },
+ *   spawn: undefined | { primary: index|null, secondary: index|null },
  * }
+ * When spawn is given (even with both null), the server replaces the
+ * player's spawn weapons with it; when it's left out they stay unchanged.
  */
 export function encode(loadout) {
   const b = [VERSION];
@@ -103,6 +110,10 @@ export function encode(loadout) {
     u16(g.def);
     u16(g.paint);
     b.push(clampWear(g.float));
+  }
+  if (loadout.spawn) {
+    const slot = (v) => (v == null ? SPAWN_NONE : v);
+    b.push(TAG_SPAWN, slot(loadout.spawn.primary), slot(loadout.spawn.secondary));
   }
   b.push(...fletcher16(b));
   return toBase64Url(b);
@@ -147,6 +158,11 @@ export function decode(code) {
       const g = { def: u16(), paint: u16(), float: body[i++] / 100 };
       if (tag === TAG_GLOVES_T) out.glovesT = g;
       else out.glovesCT = g;
+    } else if (tag === TAG_SPAWN) {
+      need(2);
+      const p = body[i++];
+      const s = body[i++];
+      out.spawn = { primary: p === SPAWN_NONE ? null : p, secondary: s === SPAWN_NONE ? null : s };
     } else {
       throw new Error(`Unknown entry type ${tag}`);
     }

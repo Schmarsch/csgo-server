@@ -15,7 +15,7 @@ let state = emptyState();
 const view = { cat: "Rifles", weapon: null, glove: null, team: "both", search: "" };
 
 function emptyState() {
-  return { weapons: {}, knife: null, gloves: { T: null, CT: null } };
+  return { weapons: {}, knife: null, gloves: { T: null, CT: null }, spawn: { primary: null, secondary: null } };
 }
 
 // ---------------------------------------------------------------------------
@@ -59,6 +59,8 @@ function floatRange(skin) {
 const skinOf = (weapon, paint) => weapon.skins.find((s) => s[0] === paint);
 const gloveSkinOf = (glove, paint) => glove.skins.find((s) => s[0] === paint);
 const isKnife = (weapon) => weapon.cat === "Knives";
+// Spawn weapon slot of a weapon: pistols are secondary, everything else but knives primary.
+const spawnSlot = (weapon) => (isKnife(weapon) ? null : weapon.cat === "Pistols" ? "secondary" : "primary");
 
 function save() {
   try {
@@ -72,7 +74,13 @@ function restore() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
     if (saved && typeof saved === "object") {
-      state = { ...emptyState(), ...saved, gloves: { ...emptyState().gloves, ...saved.gloves } };
+      const empty = emptyState();
+      state = {
+        ...empty,
+        ...saved,
+        gloves: { ...empty.gloves, ...saved.gloves },
+        spawn: { ...empty.spawn, ...saved.spawn },
+      };
     }
   } catch {
     state = emptyState();
@@ -164,6 +172,9 @@ function renderList() {
             h("span", { class: "dot" }),
             w.name,
             isKnife(w) && state.knife === w.i ? h("span", { class: "carry" }, "carried") : null,
+            state.spawn.primary === w.i || state.spawn.secondary === w.i
+              ? h("span", { class: "carry" }, "spawn")
+              : null,
           ),
         ),
       ),
@@ -410,6 +421,31 @@ function renderEditor() {
     );
   }
 
+  const slot = spawnSlot(weapon);
+  if (slot) {
+    if (!skin) children.push(h("h3", {}, weapon.name));
+    children.push(
+      h(
+        "label",
+        { class: "check" },
+        h("input", {
+          type: "checkbox",
+          checked: state.spawn[slot] === weapon.i,
+          onchange: (e) => {
+            state.spawn[slot] = e.target.checked ? weapon.i : null;
+            changed();
+          },
+        }),
+        `Spawn with the ${weapon.name} (deathmatch)`,
+      ),
+      h(
+        "p",
+        { class: "hint" },
+        `${slot === "primary" ? "One primary weapon" : "One pistol"}, for both teams. Players can turn it off in-game with !sw.`,
+      ),
+    );
+  }
+
   box.replaceChildren(...children);
   box.hidden = children.length === 0;
 }
@@ -447,6 +483,18 @@ function renderSummary() {
     items.push(
       summaryItem(`Knife: ${name}`, null, () => {
         state.knife = null;
+        changed();
+        renderEditor();
+      }),
+    );
+  }
+  if (state.spawn.primary != null || state.spawn.secondary != null) {
+    const names = [state.spawn.primary, state.spawn.secondary]
+      .filter((v) => v != null)
+      .map((i) => weaponsByIndex.get(i)?.name ?? `#${i}`);
+    items.push(
+      summaryItem(`Spawn with: ${names.join(" + ")}`, "Deathmatch only · !sw turns it off", () => {
+        state.spawn = { primary: null, secondary: null };
         changed();
         renderEditor();
       }),
@@ -498,6 +546,8 @@ function currentLoadout() {
     knife: state.knife,
     glovesT: state.gloves.T,
     glovesCT: state.gloves.CT,
+    // Always sent, so unticking "Spawn with" also clears it on the server.
+    spawn: { primary: state.spawn.primary ?? null, secondary: state.spawn.secondary ?? null },
   };
 }
 
@@ -543,6 +593,7 @@ function importCode(text) {
   next.knife = loadout.knife;
   next.gloves.T = loadout.glovesT;
   next.gloves.CT = loadout.glovesCT;
+  if (loadout.spawn) next.spawn = { ...loadout.spawn };
   state = next;
   changed();
   renderAll();

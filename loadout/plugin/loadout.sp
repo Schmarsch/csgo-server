@@ -11,12 +11,13 @@
 
 #include <sourcemod>
 #include <sdktools>
+#include <PTaH>
 
 #pragma semicolon 1
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.1.1"
+#define PLUGIN_VERSION "1.2.0"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -32,6 +33,8 @@
 #define TAG_KNIFE      0xF0
 #define TAG_GLOVES_T   0xF1
 #define TAG_GLOVES_CT  0xF2
+#define TAG_SPAWN      0xF3
+#define SPAWN_NONE     0xFF
 #define SEED_RANDOM    0xFFFF
 #define KNIFE_RANDOM   0xFF
 
@@ -90,10 +93,48 @@ int g_PartsTotal[MAXPLAYERS + 1];
 float g_PartsTime[MAXPLAYERS + 1];
 float g_LastApply[MAXPLAYERS + 1];
 
+// Spawn weapons (deathmatch): weapon list indexes, -1 = none.
+int g_SpawnPrimary[MAXPLAYERS + 1] = { -1, ... };
+int g_SpawnSecondary[MAXPLAYERS + 1] = { -1, ... };
+bool g_SpawnEnabled[MAXPLAYERS + 1] = { true, ... };
+
+ConVar g_GameType;
+ConVar g_GameMode;
+
+// True while this plugin hands out an item (see OnGiveNamedItemPre).
+bool g_Giving;
+
 public void OnPluginStart()
 {
 	RegConsoleCmd("sm_lo", Command_Lo, "Apply a loadout code: sm_lo <part>/<total> <data>");
 	RegConsoleCmd("sm_loadout", Command_Lo, "Apply a loadout code: sm_loadout <part>/<total> <data>");
+	RegConsoleCmd("sm_sw", Command_SpawnWeapons, "Turn your deathmatch spawn weapons on or off");
+
+	g_GameType = FindConVar("game_type");
+	g_GameMode = FindConVar("game_mode");
+	HookEvent("player_spawn", Event_PlayerSpawn);
+	PTaH(PTaH_GiveNamedItemPre, Hook, OnGiveNamedItemPre);
+}
+
+// Without this, CS:GO may hand out the default weapon of a slot instead of
+// the requested one (e.g. a P2000 instead of a USP-S), because a legacy
+// server has no inventory loadout to look at.
+public Action OnGiveNamedItemPre(int client, char classname[64], CEconItemView &item, bool &ignoredView, bool &originNull, float origin[3])
+{
+	if (!g_Giving)
+	{
+		return Plugin_Continue;
+	}
+	ignoredView = true;
+	return Plugin_Changed;
+}
+
+int GiveItem(int client, const char[] classname)
+{
+	g_Giving = true;
+	int entity = GivePlayerItem(client, classname);
+	g_Giving = false;
+	return entity;
 }
 
 public void OnConfigsExecuted()
@@ -136,6 +177,74 @@ public void OnWeaponsDbConnected(Database db, const char[] error, any data)
 	}
 	g_WeaponsDb = db;
 	g_WeaponsSqlite = IsSqlite(db);
+
+	// Our own table for spawn weapons, next to the weapons plugin's tables.
+	char query[512];
+	FormatEx(query, sizeof(query),
+		"CREATE TABLE IF NOT EXISTS %sloadout_spawn (steamid varchar(32) NOT NULL PRIMARY KEY, primary_index int NOT NULL DEFAULT -1, secondary_index int NOT NULL DEFAULT -1, enabled int NOT NULL DEFAULT 1)",
+		g_WeaponsPrefix);
+	db.Query(OnSpawnTableReady, query);
+}
+
+public void OnSpawnTableReady(Database db, DBResultSet results, const char[] error, any data)
+{
+	if (results == null)
+	{
+		LogError("Cannot create the loadout_spawn table: %s", error);
+		return;
+	}
+	// Players already on the server (plugin loaded late).
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (IsClientInGame(client) && !IsFakeClient(client) && IsClientAuthorized(client))
+		{
+			LoadSpawnWeapons(client);
+		}
+	}
+}
+
+public void OnClientPostAdminCheck(int client)
+{
+	if (!IsFakeClient(client) && g_WeaponsDb != null)
+	{
+		LoadSpawnWeapons(client);
+	}
+}
+
+void LoadSpawnWeapons(int client)
+{
+	char steamid[32];
+	if (!GetClientAuthId(client, AuthId_Steam2, steamid, sizeof(steamid), true))
+	{
+		return;
+	}
+	char escaped[72];
+	g_WeaponsDb.Escape(steamid, escaped, sizeof(escaped));
+	char query[256];
+	FormatEx(query, sizeof(query),
+		"SELECT primary_index, secondary_index, enabled FROM %sloadout_spawn WHERE steamid = '%s'",
+		g_WeaponsPrefix, escaped);
+	g_WeaponsDb.Query(OnSpawnWeaponsLoaded, query, GetClientUserId(client));
+}
+
+public void OnSpawnWeaponsLoaded(Database db, DBResultSet results, const char[] error, any userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client <= 0)
+	{
+		return;
+	}
+	if (results == null)
+	{
+		LogError("Loading spawn weapons failed: %s", error);
+		return;
+	}
+	if (results.FetchRow())
+	{
+		g_SpawnPrimary[client] = results.FetchInt(0);
+		g_SpawnSecondary[client] = results.FetchInt(1);
+		g_SpawnEnabled[client] = results.FetchInt(2) != 0;
+	}
 }
 
 public void OnGlovesDbConnected(Database db, const char[] error, any data)
@@ -160,6 +269,9 @@ public void OnClientDisconnect(int client)
 {
 	ClearParts(client);
 	g_LastApply[client] = 0.0;
+	g_SpawnPrimary[client] = -1;
+	g_SpawnSecondary[client] = -1;
+	g_SpawnEnabled[client] = true;
 }
 
 void ClearParts(int client)
@@ -326,6 +438,9 @@ void ApplyCode(int client, const char[] code)
 	int gloveDef[2];
 	int glovePaint[2];
 	int gloveWear[2];
+	bool spawnSet = false;    // code carries spawn weapons (possibly "none")
+	int spawnPrimary = -1;
+	int spawnSecondary = -1;
 
 	int i = 1;
 	int end = length - 2;
@@ -371,6 +486,21 @@ void ApplyCode(int client, const char[] code)
 			if (gloveWear[team] > 100) gloveWear[team] = 100;
 			i += 5;
 		}
+		else if (tag == TAG_SPAWN)
+		{
+			if (i + 2 > end) { BadCode(client); return; }
+			int p = bytes[i];
+			int s = bytes[i + 1];
+			i += 2;
+			if ((p != SPAWN_NONE && !IsPrimaryIndex(p)) || (s != SPAWN_NONE && !IsPistolIndex(s)))
+			{
+				BadCode(client);
+				return;
+			}
+			spawnSet = true;
+			spawnPrimary = (p == SPAWN_NONE) ? -1 : p;
+			spawnSecondary = (s == SPAWN_NONE) ? -1 : s;
+		}
 		else
 		{
 			BadCode(client);
@@ -391,7 +521,8 @@ void ApplyCode(int client, const char[] code)
 	{
 		if (weaponSet[w]) weaponCount++;
 	}
-	bool anyWeapons = weaponCount > 0 || knife != -2;
+	bool anySkins = weaponCount > 0 || knife != -2;
+	bool anyWeapons = anySkins || spawnSet;   // all of these live in the weapons database
 	bool anyGloves = gloveSet[0] || gloveSet[1];
 
 	if (!anyWeapons && !anyGloves)
@@ -415,31 +546,48 @@ void ApplyCode(int client, const char[] code)
 		char query[8192];
 		Transaction txn = new Transaction();
 
-		FormatEx(query, sizeof(query), "INSERT %s INTO %sweapons (steamid) VALUES ('%s')",
-			g_WeaponsSqlite ? "OR IGNORE" : "IGNORE", g_WeaponsPrefix, escaped);
-		txn.AddQuery(query);
+		if (anySkins)
+		{
+			FormatEx(query, sizeof(query), "INSERT %s INTO %sweapons (steamid) VALUES ('%s')",
+				g_WeaponsSqlite ? "OR IGNORE" : "IGNORE", g_WeaponsPrefix, escaped);
+			txn.AddQuery(query);
 
-		int len = FormatEx(query, sizeof(query), "UPDATE %sweapons SET ", g_WeaponsPrefix);
-		bool first = true;
-		for (int w = 0; w < count; w++)
-		{
-			if (!weaponSet[w]) continue;
-			int s = (seed[w] == SEED_RANDOM || seed[w] > 1000) ? -1 : seed[w];
-			len += FormatEx(query[len], sizeof(query) - len,
-				"%s%s = %d, %s_float = %.2f, %s_trak = %d, %s_seed = %d",
-				first ? "" : ", ",
-				g_Columns[w], paint[w],
-				g_Columns[w], float(wear[w]) / 100.0,
-				g_Columns[w], stattrak[w] ? 1 : 0,
-				g_Columns[w], s);
-			first = false;
+			int len = FormatEx(query, sizeof(query), "UPDATE %sweapons SET ", g_WeaponsPrefix);
+			bool first = true;
+			for (int w = 0; w < count; w++)
+			{
+				if (!weaponSet[w]) continue;
+				int s = (seed[w] == SEED_RANDOM || seed[w] > 1000) ? -1 : seed[w];
+				len += FormatEx(query[len], sizeof(query) - len,
+					"%s%s = %d, %s_float = %.2f, %s_trak = %d, %s_seed = %d",
+					first ? "" : ", ",
+					g_Columns[w], paint[w],
+					g_Columns[w], float(wear[w]) / 100.0,
+					g_Columns[w], stattrak[w] ? 1 : 0,
+					g_Columns[w], s);
+				first = false;
+			}
+			if (knife != -2)
+			{
+				len += FormatEx(query[len], sizeof(query) - len, "%sknife = %d", first ? "" : ", ", knife);
+			}
+			FormatEx(query[len], sizeof(query) - len, " WHERE steamid = '%s'", escaped);
+			txn.AddQuery(query);
 		}
-		if (knife != -2)
+
+		if (spawnSet)
 		{
-			len += FormatEx(query[len], sizeof(query) - len, "%sknife = %d", first ? "" : ", ", knife);
+			FormatEx(query, sizeof(query), "INSERT %s INTO %sloadout_spawn (steamid) VALUES ('%s')",
+				g_WeaponsSqlite ? "OR IGNORE" : "IGNORE", g_WeaponsPrefix, escaped);
+			txn.AddQuery(query);
+			FormatEx(query, sizeof(query),
+				"UPDATE %sloadout_spawn SET primary_index = %d, secondary_index = %d WHERE steamid = '%s'",
+				g_WeaponsPrefix, spawnPrimary, spawnSecondary, escaped);
+			txn.AddQuery(query);
+
+			g_SpawnPrimary[client] = spawnPrimary;
+			g_SpawnSecondary[client] = spawnSecondary;
 		}
-		FormatEx(query[len], sizeof(query) - len, " WHERE steamid = '%s'", escaped);
-		txn.AddQuery(query);
 
 		// Remember what changed, so only those weapons get swapped afterwards.
 		int maskLo = 0;
@@ -457,6 +605,8 @@ void ApplyCode(int client, const char[] code)
 		pack.WriteCell(maskLo);
 		pack.WriteCell(maskHi);
 		pack.WriteCell(knifeChanged);
+		pack.WriteCell(spawnSet);
+		pack.WriteCell(anySkins);
 		g_WeaponsDb.Execute(txn, OnWeaponsSaved, OnSaveFailed, pack);
 	}
 
@@ -513,19 +663,35 @@ void BadCode(int client)
 
 public void OnWeaponsSaved(Database db, any data, int numQueries, DBResultSet[] results, any[] queryData)
 {
-	// The weapons plugin reads a player's skins from the database when it
-	// loads, so reloading it picks up the new values for everyone.
-	ServerCommand("sm plugins reload weapons");
-
 	DataPack pack = view_as<DataPack>(data);
 	pack.Reset();
 	int client = GetClientOfUserId(pack.ReadCell());
+	pack.ReadCell(); // maskLo
+	pack.ReadCell(); // maskHi
+	pack.ReadCell(); // knifeChanged
+	pack.ReadCell(); // spawnSet
+	bool anySkins = view_as<bool>(pack.ReadCell());
+
+	// The weapons plugin reads a player's skins from the database when it
+	// loads, so reloading it picks up the new values for everyone.
+	if (anySkins)
+	{
+		ServerCommand("sm plugins reload weapons");
+	}
+
 	if (client > 0 && IsClientInGame(client))
 	{
-		PrintToChat(client, "%s Weapon skins saved, applying...", PREFIX);
+		if (anySkins)
+		{
+			PrintToChat(client, "%s Weapon skins saved, applying...", PREFIX);
+		}
+		else
+		{
+			PrintToChat(client, "%s Spawn weapons saved.", PREFIX);
+		}
 	}
 	// The timer closes the pack when it's done.
-	CreateTimer(REFRESH_DELAY, Timer_RefreshWeapons, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
+	CreateTimer(anySkins ? REFRESH_DELAY : 0.1, Timer_RefreshWeapons, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
 }
 
 public void OnGlovesSaved(Database db, any data, int numQueries, DBResultSet[] results, any[] queryData)
@@ -570,6 +736,7 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 	int maskLo = pack.ReadCell();
 	int maskHi = pack.ReadCell();
 	bool knifeChanged = view_as<bool>(pack.ReadCell());
+	bool spawnSet = view_as<bool>(pack.ReadCell());
 
 	if (client <= 0 || !IsClientInGame(client))
 	{
@@ -647,7 +814,7 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 			AcceptEntityInput(knives[i], "KillHierarchy");
 		}
 		// The weapons plugin turns this into the player's chosen knife.
-		int knife = GivePlayerItem(client, "weapon_knife");
+		int knife = GiveItem(client, "weapon_knife");
 		if (knife != -1)
 		{
 			found++;
@@ -666,6 +833,11 @@ public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
 				selectPack.WriteCell(knifeRef);
 			}
 		}
+	}
+
+	if (spawnSet && IsDeathmatch() && g_SpawnEnabled[client])
+	{
+		found += GiveSpawnWeapons(client);
 	}
 
 	if (found > 0)
@@ -743,7 +915,7 @@ void SwapWeapon(int client, int weapon, int index)
 		strcopy(classname, sizeof(classname), "weapon_knife");
 	}
 
-	int fresh = GivePlayerItem(client, classname);
+	int fresh = GiveItem(client, classname);
 	if (fresh == -1)
 	{
 		return;
@@ -871,4 +1043,127 @@ int IndexByDefIndex(int def)
 		}
 	}
 	return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Spawn weapons (deathmatch)
+// ---------------------------------------------------------------------------
+
+bool IsDeathmatch()
+{
+	return g_GameType != null && g_GameMode != null && g_GameType.IntValue == 1 && g_GameMode.IntValue == 2;
+}
+
+// Pistols: Desert Eagle .. R8 Revolver in the weapon list.
+bool IsPistolIndex(int index)
+{
+	return index >= 4 && index <= 13;
+}
+
+// Rifles, SMGs and heavy weapons: everything that isn't a pistol or a knife.
+bool IsPrimaryIndex(int index)
+{
+	return (index >= 0 && index <= 3) || (index >= 14 && index <= 32) || index == 47;
+}
+
+// Gives the player's primary and pistol, replacing what's in those slots.
+// Returns how many weapons were given.
+int GiveSpawnWeapons(int client)
+{
+	int given = 0;
+	given += GiveSpawnWeapon(client, 0, g_SpawnPrimary[client]);    // slot 0: primary
+	given += GiveSpawnWeapon(client, 1, g_SpawnSecondary[client]);  // slot 1: pistol
+	return given;
+}
+
+int GiveSpawnWeapon(int client, int slot, int index)
+{
+	if (index < 0 || index >= sizeof(g_Columns))
+	{
+		return 0;
+	}
+	int current = GetPlayerWeaponSlot(client, slot);
+	if (current != -1)
+	{
+		if (GetEntProp(current, Prop_Send, "m_iItemDefinitionIndex") == g_DefIndex[index])
+		{
+			return 0; // already has it
+		}
+		RemovePlayerItem(client, current);
+		AcceptEntityInput(current, "KillHierarchy");
+	}
+	char classname[48];
+	FormatEx(classname, sizeof(classname), "weapon_%s", g_Columns[index]);
+	return GiveItem(client, classname) != -1 ? 1 : 0;
+}
+
+public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast)
+{
+	int userid = event.GetInt("userid");
+	int client = GetClientOfUserId(userid);
+	if (client <= 0 || IsFakeClient(client) || !IsDeathmatch() || !g_SpawnEnabled[client])
+	{
+		return;
+	}
+	if (g_SpawnPrimary[client] < 0 && g_SpawnSecondary[client] < 0)
+	{
+		return;
+	}
+	// The game hands out its own spawn items right after this event; wait a moment.
+	CreateTimer(0.2, Timer_SpawnGive, userid, TIMER_FLAG_NO_MAPCHANGE);
+}
+
+public Action Timer_SpawnGive(Handle timer, any userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client > 0 && IsClientInGame(client) && IsPlayerAlive(client) && IsDeathmatch() && g_SpawnEnabled[client])
+	{
+		GiveSpawnWeapons(client);
+	}
+	return Plugin_Stop;
+}
+
+public Action Command_SpawnWeapons(int client, int args)
+{
+	if (client <= 0 || !IsClientInGame(client))
+	{
+		ReplyToCommand(client, "[Loadout] This command can only be used in-game.");
+		return Plugin_Handled;
+	}
+	if (g_SpawnPrimary[client] < 0 && g_SpawnSecondary[client] < 0)
+	{
+		PrintToChat(client, "%s You haven't picked spawn weapons yet. Tick \"Spawn with\" on the loadout page.", PREFIX);
+		return Plugin_Handled;
+	}
+
+	g_SpawnEnabled[client] = !g_SpawnEnabled[client];
+	if (g_SpawnEnabled[client])
+	{
+		PrintToChat(client, "%s Spawn weapons \x04on\x01: you get your picks at every deathmatch spawn.", PREFIX);
+	}
+	else
+	{
+		PrintToChat(client, "%s Spawn weapons \x02off\x01: normal deathmatch weapons again.", PREFIX);
+	}
+
+	// Remember it across reconnects.
+	char steamid[32];
+	if (g_WeaponsDb != null && GetClientAuthId(client, AuthId_Steam2, steamid, sizeof(steamid), true))
+	{
+		char escaped[72];
+		g_WeaponsDb.Escape(steamid, escaped, sizeof(escaped));
+		char query[256];
+		FormatEx(query, sizeof(query), "UPDATE %sloadout_spawn SET enabled = %d WHERE steamid = '%s'",
+			g_WeaponsPrefix, g_SpawnEnabled[client] ? 1 : 0, escaped);
+		g_WeaponsDb.Query(OnSpawnToggleSaved, query);
+	}
+	return Plugin_Handled;
+}
+
+public void OnSpawnToggleSaved(Database db, DBResultSet results, const char[] error, any data)
+{
+	if (results == null)
+	{
+		LogError("Saving the spawn weapons switch failed: %s", error);
+	}
 }
