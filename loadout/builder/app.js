@@ -2,7 +2,8 @@ import { encode, decode, toCommands, fromCommands } from "./codec.js";
 
 const STORAGE_KEY = "csgo-loadout-v1";
 const CATEGORIES = ["Pistols", "SMGs", "Rifles", "Heavy", "Knives", "Gloves"];
-const COMMAND_PREFIX = "/lo";
+// Console command, not chat: pasting into the chat doesn't work for everyone.
+const COMMAND_PREFIX = "sm_lo";
 
 let data = null;
 const weaponsByIndex = new Map();
@@ -513,11 +514,20 @@ async function copy(text, button) {
 function showCode() {
   const code = encode(currentLoadout());
   const commands = toCommands(code, COMMAND_PREFIX);
+  const line = (cmd) => {
+    const btn = h("button", { class: "small", onclick: () => copy(cmd, btn) }, "Copy");
+    return h("li", {}, h("code", {}, cmd), btn);
+  };
+  // The console runs several commands from one line when they're separated by ";".
+  const combined = commands.join("; ");
   $("commands").replaceChildren(
-    ...commands.map((cmd) => {
-      const btn = h("button", { class: "small", onclick: () => copy(cmd, btn) }, "Copy");
-      return h("li", {}, h("code", {}, cmd), btn);
-    }),
+    line(combined),
+    ...(commands.length > 1
+      ? [
+          h("li", { class: "hint" }, "If the long line doesn't work, paste these one at a time:"),
+          ...commands.map(line),
+        ]
+      : []),
   );
   $("output").hidden = false;
   $("output").scrollIntoView({ behavior: "smooth", block: "nearest" });

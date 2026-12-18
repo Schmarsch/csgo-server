@@ -165,7 +165,7 @@ export function toCommands(code, prefix = "!lo") {
 export function fromCommands(text) {
   const parts = [];
   let total = 0;
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n|;/)) {
     const m = line.trim().match(/^(?:[!/]lo|sm_lo)?\s*(\d+)\/(\d+)\s+([A-Za-z0-9_-]+)$/);
     if (!m) continue;
     const n = Number(m[2]);

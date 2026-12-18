@@ -32,6 +32,7 @@ const big = c.encode(all);
 const cmds = c.toCommands(big);
 for (const cmd of cmds) assert.ok(cmd.length <= 120, `command too long: ${cmd.length}`);
 assert.equal(c.fromCommands(cmds.join("\n")), big);
+assert.equal(c.fromCommands(c.toCommands(big, "sm_lo").join("; ")), big);
 assert.deepEqual(c.decode(c.fromCommands([...cmds].reverse().join("\n"))), all);
 console.log(`worst case: ${big.length} chars, ${cmds.length} chat commands, longest ${Math.max(...cmds.map((x) => x.length))} chars`);
 
