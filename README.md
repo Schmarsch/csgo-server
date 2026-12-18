@@ -249,6 +249,26 @@ To reuse a map, save its ID and a name with **Edit list** in the dashboard; it t
 }
 ```
 
+### Saved configs
+
+A config is a list of console commands. Write it with **Edit list** in the dashboard's Configs card, then press **Run** to send the commands from top to bottom. Nothing runs on its own. A map change can reset the settings, because CS:GO loads its own configs again; press **Run** again in that case. `changelevel`, `quit` and similar are only allowed as the last line.
+
+They are stored in `configs.json` in `STATE_PATH`:
+
+```json
+{
+  "1v1 Practice": ["mp_freezetime 1", "mp_roundtime 60", "mp_restartgame 1"]
+}
+```
+
+### Command suggestions
+
+The console and the config editor suggest commands while you type, matching any part of the name: `freeze` finds `mp_freezetime`. The list comes from this server, plugins included. To refresh it after adding plugins:
+
+1. In the dashboard console: `cvarlist log cvarlist.txt`
+2. Copy `csgo/cvarlist.txt` from the server folder to the root of this repo.
+3. `node dashboard/scripts/build-commands.mjs`, then rebuild the dashboard.
+
 ---
 
 ## Settings (.env)
@@ -256,7 +276,7 @@ To reuse a map, save its ID and a name with **Edit list** in the dashboard; it t
 | Setting | Default | Meaning |
 |---|---|---|
 | `SERVER_PATH` | | Host folder with the server files |
-| `STATE_PATH` | | Folder (owned by `csgo`) for the Stop/Start switch and the saved Workshop maps, shared by both containers |
+| `STATE_PATH` | | Folder (owned by `csgo`) for the Stop/Start switch and the saved Workshop maps and configs, shared by both containers |
 | `CSGO_UID` / `CSGO_GID` | | `id -u csgo` / `id -g csgo` on the host |
 | `GSLT` | | Server token for App ID 4465480 |
 | `PORT` | `27016` | Game port (UDP for players, TCP for RCON) |

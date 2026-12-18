@@ -1,8 +1,19 @@
 import { NextResponse } from "next/server";
 import { isLoggedIn } from "@/lib/auth";
+import { listConfigs } from "@/lib/configs";
 import { clearStopped, isStopped, markStopped } from "@/lib/power";
-import { rcon, rconFireAndForget } from "@/lib/rcon";
-import { GAME_MODES, isMapName, isWorkshopId, parseStatus, type GameModeKey } from "@/lib/server";
+import { rcon, rconFireAndForget, rconScript } from "@/lib/rcon";
+import {
+  configProblem,
+  GAME_MODES,
+  isCommand,
+  isMapName,
+  isUnknownCommand,
+  isWorkshopId,
+  parseStatus,
+  type CommandResult,
+  type GameModeKey,
+} from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +26,7 @@ type Body = {
   enabled?: boolean;
   count?: number;
   command?: string;
+  name?: string;
 };
 
 function bad(message: string) {
@@ -101,11 +113,19 @@ export async function POST(req: Request) {
 
       case "command": {
         const command = String(body.command ?? "").trim();
-        if (!command || command.length > 500 || /[\r\n]/.test(command)) {
-          return bad("Enter a single command.");
-        }
-        const [out] = await rcon([command]);
-        return NextResponse.json({ output: out });
+        if (!isCommand(command)) return bad("Enter a single command.");
+        const [output] = await rcon([command]);
+        const results: CommandResult[] = [{ command, output, failed: isUnknownCommand(output) }];
+        return NextResponse.json({ results });
+      }
+
+      case "config": {
+        const config = (await listConfigs()).find((c) => c.name === body.name);
+        if (!config) return bad("This config no longer exists. Reload the page.");
+        // configs.json can be edited by hand, so check it again here.
+        const problem = configProblem(config.commands);
+        if (problem) return bad(`${config.name}: ${problem}`);
+        return NextResponse.json({ results: await rconScript(config.commands) });
       }
 
       default:

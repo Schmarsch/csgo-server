@@ -55,7 +55,7 @@ export default function WorkshopMapsDialog({ maps, initialId, onSave, onRemove, 
       {maps.length === 0 ? (
         <p className="muted">Nothing saved yet.</p>
       ) : (
-        <ul className="saved-maps">
+        <ul className="saved-list">
           {maps.map((m) => (
             <li key={m.id}>
               <span className="name">{m.name}</span>

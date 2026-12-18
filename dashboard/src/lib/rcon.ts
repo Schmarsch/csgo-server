@@ -1,4 +1,5 @@
 import net from "node:net";
+import { isUnknownCommand, leavingCommand, type CommandResult } from "@/lib/server";
 
 // Minimal Source RCON client (Valve's TCP remote console protocol).
 // https://developer.valvesoftware.com/wiki/Source_RCON_Protocol
@@ -137,8 +138,7 @@ function config() {
   return { host, port, password };
 }
 
-/** Run one or more commands over a single RCON connection. */
-export async function rcon(commands: string[]): Promise<string[]> {
+async function withConnection<T>(use: (conn: RconConnection) => Promise<T>): Promise<T> {
   if (Date.now() < authBlockedUntil) {
     const secs = Math.ceil((authBlockedUntil - Date.now()) / 1000);
     throw new RconError(`RCON password was rejected. Retrying in ${secs}s.`);
@@ -147,12 +147,47 @@ export async function rcon(commands: string[]): Promise<string[]> {
   const conn = await RconConnection.connect(host, port);
   try {
     await conn.auth(password);
-    const results: string[] = [];
-    for (const cmd of commands) results.push(await conn.exec(cmd));
-    return results;
+    return await use(conn);
   } finally {
     conn.close();
   }
+}
+
+/** Run one or more commands over a single RCON connection. */
+export function rcon(commands: string[]): Promise<string[]> {
+  return withConnection(async (conn) => {
+    const results: string[] = [];
+    for (const cmd of commands) results.push(await conn.exec(cmd));
+    return results;
+  });
+}
+
+/**
+ * Run a saved config from top to bottom. If the connection breaks halfway,
+ * the results so far are kept and the rest is not sent.
+ */
+export function rconScript(commands: string[]): Promise<CommandResult[]> {
+  return withConnection(async (conn) => {
+    const results: CommandResult[] = [];
+    for (const [i, command] of commands.entries()) {
+      try {
+        const output = await conn.exec(command);
+        results.push({ command, output, failed: isUnknownCommand(output) });
+      } catch (err) {
+        // A map change or quit may drop the connection. That is expected.
+        if (leavingCommand(command)) {
+          results.push({ command, output: "Sent. No answer, because the server is changing map or quitting." });
+          break;
+        }
+        const reason = err instanceof Error ? err.message : String(err);
+        const left = commands.length - i - 1;
+        const rest = left > 0 ? ` Not sent: the ${left} command(s) after this one.` : "";
+        results.push({ command, output: `Error: ${reason}.${rest}`, failed: true });
+        break;
+      }
+    }
+    return results;
+  });
 }
 
 /** Fire a command that makes the server go away (e.g. quit). */

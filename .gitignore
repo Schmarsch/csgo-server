@@ -3,3 +3,6 @@
 *.gslt
 webapi_authkey.txt
 *backup*.tar.gz
+
+# Server export, only needed to rebuild dashboard/src/lib/commands.json
+cvarlist.txt

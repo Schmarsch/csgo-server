@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import CommandField from "@/components/CommandField";
+import ConfigsDialog from "@/components/ConfigsDialog";
 import WorkshopMapsDialog from "@/components/WorkshopMapsDialog";
-import type { ServerStatus, WorkshopMap } from "@/lib/server";
+import type { CommandResult, SavedConfig, ServerStatus, WorkshopMap } from "@/lib/server";
 
 type Offline = { online: false; stopped?: boolean; error: string };
 type Status = ServerStatus | Offline | null;
 type Notice = { kind: "ok" | "error"; text: string } | null;
-type LogLine = { command: string; output: string };
 
 type Props = {
   maps: string[];
@@ -15,6 +16,7 @@ type Props = {
 };
 
 const POLL_MS = 10_000;
+const LOG_LINES = 200;
 
 async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -33,10 +35,12 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
 }
 
 const post = (body: Record<string, unknown>) =>
-  request<{ message?: string; output?: string }>("/api/action", "POST", body);
+  request<{ message?: string; results?: CommandResult[] }>("/api/action", "POST", body);
 
 const WORKSHOP_MAPS_URL = "/api/workshop-maps";
 type WorkshopMaps = { maps: WorkshopMap[] };
+const CONFIGS_URL = "/api/configs";
+type Configs = { configs: SavedConfig[] };
 
 export default function Dashboard({ maps, modes }: Props) {
   const [status, setStatus] = useState<Status>(null);
@@ -47,9 +51,12 @@ export default function Dashboard({ maps, modes }: Props) {
   const [savedMaps, setSavedMaps] = useState<WorkshopMap[]>([]);
   const [savedId, setSavedId] = useState("");
   const [editingMaps, setEditingMaps] = useState(false);
+  const [configs, setConfigs] = useState<SavedConfig[]>([]);
+  const [configName, setConfigName] = useState("");
+  const [editingConfigs, setEditingConfigs] = useState(false);
   const [botCount, setBotCount] = useState(10);
   const [command, setCommand] = useState("");
-  const [log, setLog] = useState<LogLine[]>([]);
+  const [log, setLog] = useState<CommandResult[]>([]);
   const logEnd = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
@@ -89,6 +96,11 @@ export default function Dashboard({ maps, modes }: Props) {
       .catch((err) =>
         setNotice({ kind: "error", text: `Could not load the saved maps: ${err.message}` }),
       );
+    request<Configs>(CONFIGS_URL)
+      .then((data) => setConfigs(data.configs))
+      .catch((err) =>
+        setNotice({ kind: "error", text: `Could not load the saved configs: ${err.message}` }),
+      );
   }, []);
 
   useEffect(() => {
@@ -110,20 +122,53 @@ export default function Dashboard({ maps, modes }: Props) {
     }
   }
 
+  function addToLog(results: CommandResult[]) {
+    setLog((l) => [...l, ...results].slice(-LOG_LINES));
+  }
+
   async function sendCommand(e: React.FormEvent) {
     e.preventDefault();
     const cmd = command.trim();
     if (!cmd) return;
     setCommand("");
     try {
-      const data = await post({ action: "command", command: cmd });
-      setLog((l) => [...l.slice(-49), { command: cmd, output: data.output ?? "" }]);
+      addToLog((await post({ action: "command", command: cmd })).results ?? []);
     } catch (err) {
-      setLog((l) => [
-        ...l.slice(-49),
-        { command: cmd, output: `Error: ${err instanceof Error ? err.message : err}` },
-      ]);
+      const output = `Error: ${err instanceof Error ? err.message : err}`;
+      addToLog([{ command: cmd, output, failed: true }]);
     }
+  }
+
+  async function runConfig(name: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const results = (await post({ action: "config", name })).results ?? [];
+      addToLog(results);
+      const failed = results.filter((r) => r.failed).length;
+      setNotice(
+        failed > 0
+          ? { kind: "error", text: `${name}: ${failed} command(s) failed. See the console.` }
+          : { kind: "ok", text: `${name}: all ${results.length} command(s) sent.` },
+      );
+      setTimeout(refresh, 1500);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setNotice({ kind: "error", text: `Could not run ${name}: ${reason}` });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveConfig(config: SavedConfig, previous?: string) {
+    const data = await request<Configs>(CONFIGS_URL, "POST", { ...config, previous });
+    setConfigs(data.configs);
+    setConfigName(config.name);
+  }
+
+  async function removeConfig(name: string) {
+    const url = `${CONFIGS_URL}?name=${encodeURIComponent(name)}`;
+    setConfigs((await request<Configs>(url, "DELETE")).configs);
   }
 
   async function saveMap(id: string, name: string) {
@@ -146,6 +191,7 @@ export default function Dashboard({ maps, modes }: Props) {
   const stopped = status?.online === false && status.stopped === true;
   // Nothing picked yet, or the picked map was removed: use the first one.
   const savedMap = savedMaps.find((m) => m.id === savedId) ?? savedMaps[0];
+  const config = configs.find((c) => c.name === configName) ?? configs[0];
   const humans = online?.players.filter((p) => !p.bot) ?? [];
   const bots = online?.players.filter((p) => p.bot) ?? [];
 
@@ -345,6 +391,34 @@ export default function Dashboard({ maps, modes }: Props) {
         </section>
 
         <section className="card wide">
+          <h2>Configs</h2>
+          <div className="row">
+            <select
+              aria-label="Saved config"
+              value={config?.name ?? ""}
+              onChange={(e) => setConfigName(e.target.value)}
+              disabled={!config}
+            >
+              {!config && <option value="">No saved configs</option>}
+              {configs.map((c) => (
+                <option key={c.name}>{c.name}</option>
+              ))}
+            </select>
+            <button onClick={() => setEditingConfigs(true)}>Edit list</button>
+            <button
+              className="primary"
+              disabled={busy || !online || !config}
+              onClick={() => config && runConfig(config.name)}
+            >
+              Run
+            </button>
+          </div>
+          <p className="hint">
+            Runs only when you press Run. A map change can reset these settings; then run it again.
+          </p>
+        </section>
+
+        <section className="card wide">
           <h2>Console</h2>
           <div className="console">
             {log.length === 0 && (
@@ -355,18 +429,18 @@ export default function Dashboard({ maps, modes }: Props) {
             )}
             {log.map((l, i) => (
               <div key={i}>
-                <div className="cmd">&gt; {l.command}</div>
+                <div className={`cmd ${l.failed ? "failed" : ""}`}>&gt; {l.command}</div>
                 <pre>{l.output || "(no output)"}</pre>
               </div>
             ))}
             <div ref={logEnd} />
           </div>
           <form className="row" onSubmit={sendCommand}>
-            <input
-              className="mono"
-              placeholder="Command"
+            <CommandField
+              label="Command"
+              placeholder="Command, e.g. type freeze to find mp_freezetime"
               value={command}
-              onChange={(e) => setCommand(e.target.value)}
+              onChange={setCommand}
               disabled={!online}
             />
             <button className="primary" disabled={!online || !command.trim()}>
@@ -427,6 +501,14 @@ export default function Dashboard({ maps, modes }: Props) {
           onSave={saveMap}
           onRemove={removeMap}
           onClose={() => setEditingMaps(false)}
+        />
+      )}
+      {editingConfigs && (
+        <ConfigsDialog
+          configs={configs}
+          onSave={saveConfig}
+          onRemove={removeConfig}
+          onClose={() => setEditingConfigs(false)}
         />
       )}
     </main>

@@ -134,6 +134,7 @@ pre {
 /* Controls */
 input,
 select,
+textarea,
 button {
   font: inherit;
   color: var(--text);
@@ -143,7 +144,8 @@ button {
   padding: 8px 12px;
 }
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
@@ -252,10 +254,103 @@ td.right {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 0.85rem;
 }
+.console .cmd.failed,
+.console .cmd.failed + pre {
+  color: var(--red);
+}
 .console pre {
   margin: 2px 0 10px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Command field with suggestions */
+.command-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.command-field > input,
+.command-field > textarea {
+  display: block;
+  width: 100%;
+}
+.command-field > textarea {
+  resize: vertical;
+  white-space: pre;
+}
+.suggestions {
+  position: absolute;
+  inset: auto 0 calc(100% + 4px);
+  z-index: 1;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+/* In a dialog a floating list would be cut off, so it gets a fixed place. */
+.multiline .suggestions {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  height: 190px;
+  margin-top: 4px;
+  border-color: var(--border);
+  box-shadow: none;
+}
+.suggestions ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.multiline .suggestions ul {
+  flex: 1;
+  max-height: none;
+}
+.suggestions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.suggestions li:hover {
+  background: var(--panel);
+}
+.suggestions li[aria-selected="true"] {
+  background: var(--border);
+}
+.suggestions mark {
+  background: none;
+  color: var(--accent);
+}
+.suggestions ul + p {
+  border-top: 1px solid var(--border);
+}
+.suggestions .tag {
+  color: var(--muted);
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 0.7rem;
+}
+.suggestions .help {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.suggestions p,
+.dialog form .suggestions p {
+  margin: 0;
+  padding: 4px 12px;
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 
 .danger-zone {
@@ -268,7 +363,7 @@ td.right {
   margin-bottom: 0;
 }
 
-/* Saved Workshop maps */
+/* Dialogs: saved Workshop maps and configs */
 .dialog {
   width: min(460px, calc(100vw - 32px));
   background: var(--panel);
@@ -276,6 +371,9 @@ td.right {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px;
+}
+.dialog.large {
+  width: min(640px, calc(100vw - 32px));
 }
 .dialog::backdrop {
   background: rgba(0, 0, 0, 0.6);
@@ -286,10 +384,12 @@ td.right {
   gap: 12px;
   margin-top: 18px;
 }
-.dialog form p {
+.dialog form p,
+.dialog form h3 {
   margin: 0;
 }
-.dialog label {
+.dialog label,
+.dialog .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -299,21 +399,21 @@ td.right {
 .dialog label input {
   font-size: 15px;
 }
-.saved-maps {
+.saved-list {
   list-style: none;
   margin: 0;
   padding: 0;
   max-height: 260px;
   overflow-y: auto;
 }
-.saved-maps li {
+.saved-list li {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
-.saved-maps .name {
+.saved-list .name {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
