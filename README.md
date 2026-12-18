@@ -7,15 +7,21 @@ A private Counter-Strike: Global Offensive (legacy, 1.38.8.1) dedicated server i
 - Steam Workshop maps (`sm_mapws <id>`)
 - Web dashboard: map change, Workshop maps, game mode, bots, player list with kick, console, restart
 
-```
-┌──────────────── host (network_mode: host) ────────────────┐
-│                                                           │
-│  csgo            srcds on UDP/TCP 27016  ◄── players (UDP)│
-│    │  /server ──► SERVER_PATH (game files, plugins, cfg)  │
-│    ▲                                                      │
-│    │ RCON (TCP 27016)                                     │
-│  csgo-dashboard  Next.js on :3000        ◄── admin (LAN)  │
-└───────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    players(["Players<br/>standalone CS:GO"])
+    admin(["Admin<br/>browser on the LAN"])
+
+    subgraph host["Host (network_mode: host)"]
+        csgo["csgo<br/>srcds on port 27016"]
+        dashboard["csgo-dashboard<br/>Next.js on port 3000"]
+        files[("SERVER_PATH<br/>game files, plugins, cfg")]
+    end
+
+    players -- "UDP 27016" --> csgo
+    admin -- "HTTP 3000" --> dashboard
+    dashboard -- "RCON (TCP 27016)" --> csgo
+    csgo -- "mounted at /server" --- files
 ```
 
 The game files, plugins and configs live **outside** the repo in `SERVER_PATH`. The repo contains only the container setup and the dashboard. Secrets live only in `.env`, which is ignored by git.
