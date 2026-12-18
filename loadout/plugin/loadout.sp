@@ -17,7 +17,7 @@
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.2.0"
+#define PLUGIN_VERSION "1.2.1"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -114,6 +114,25 @@ public void OnPluginStart()
 	g_GameMode = FindConVar("game_mode");
 	HookEvent("player_spawn", Event_PlayerSpawn);
 	PTaH(PTaH_GiveNamedItemPre, Hook, OnGiveNamedItemPre);
+	PTaH(PTaH_WeaponCanUsePre, Hook, OnWeaponCanUsePre);
+}
+
+// Deathmatch refuses custom knives, so players spawn without one. The
+// weapons plugin fixes this only if the server was already in deathmatch
+// when it loaded; this checks the current mode every time instead.
+public Action OnWeaponCanUsePre(int client, int weapon, bool &canUse)
+{
+	if (canUse || !IsDeathmatch() || client <= 0 || client > MaxClients || !IsValidEdict(weapon))
+	{
+		return Plugin_Continue;
+	}
+	if (!HasEntProp(weapon, Prop_Send, "m_iItemDefinitionIndex")
+		|| !IsKnifeDefIndex(GetEntProp(weapon, Prop_Send, "m_iItemDefinitionIndex")))
+	{
+		return Plugin_Continue;
+	}
+	canUse = true;
+	return Plugin_Changed;
 }
 
 // Without this, CS:GO may hand out the default weapon of a slot instead of
@@ -1043,4 +1062,127 @@ int IndexByDefIndex(int def)
 		}
 	}
 	return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Spawn weapons (deathmatch)
+// ---------------------------------------------------------------------------
+
+bool IsDeathmatch()
+{
+	return g_GameType != null && g_GameMode != null && g_GameType.IntValue == 1 && g_GameMode.IntValue == 2;
+}
+
+// Pistols: Desert Eagle .. R8 Revolver in the weapon list.
+bool IsPistolIndex(int index)
+{
+	return index >= 4 && index <= 13;
+}
+
+// Rifles, SMGs and heavy weapons: everything that isn't a pistol or a knife.
+bool IsPrimaryIndex(int index)
+{
+	return (index >= 0 && index <= 3) || (index >= 14 && index <= 32) || index == 47;
+}
+
+// Gives the player's primary and pistol, replacing what's in those slots.
+// Returns how many weapons were given.
+int GiveSpawnWeapons(int client)
+{
+	int given = 0;
+	given += GiveSpawnWeapon(client, 0, g_SpawnPrimary[client]);    // slot 0: primary
+	given += GiveSpawnWeapon(client, 1, g_SpawnSecondary[client]);  // slot 1: pistol
+	return given;
+}
+
+int GiveSpawnWeapon(int client, int slot, int index)
+{
+	if (index < 0 || index >= sizeof(g_Columns))
+	{
+		return 0;
+	}
+	int current = GetPlayerWeaponSlot(client, slot);
+	if (current != -1)
+	{
+		if (GetEntProp(current, Prop_Send, "m_iItemDefinitionIndex") == g_DefIndex[index])
+		{
+			return 0; // already has it
+		}
+		RemovePlayerItem(client, current);
+		AcceptEntityInput(current, "KillHierarchy");
+	}
+	char classname[48];
+	FormatEx(classname, sizeof(classname), "weapon_%s", g_Columns[index]);
+	return GiveItem(client, classname) != -1 ? 1 : 0;
+}
+
+public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast)
+{
+	int userid = event.GetInt("userid");
+	int client = GetClientOfUserId(userid);
+	if (client <= 0 || IsFakeClient(client) || !IsDeathmatch() || !g_SpawnEnabled[client])
+	{
+		return;
+	}
+	if (g_SpawnPrimary[client] < 0 && g_SpawnSecondary[client] < 0)
+	{
+		return;
+	}
+	// The game hands out its own spawn items right after this event; wait a moment.
+	CreateTimer(0.2, Timer_SpawnGive, userid, TIMER_FLAG_NO_MAPCHANGE);
+}
+
+public Action Timer_SpawnGive(Handle timer, any userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client > 0 && IsClientInGame(client) && IsPlayerAlive(client) && IsDeathmatch() && g_SpawnEnabled[client])
+	{
+		GiveSpawnWeapons(client);
+	}
+	return Plugin_Stop;
+}
+
+public Action Command_SpawnWeapons(int client, int args)
+{
+	if (client <= 0 || !IsClientInGame(client))
+	{
+		ReplyToCommand(client, "[Loadout] This command can only be used in-game.");
+		return Plugin_Handled;
+	}
+	if (g_SpawnPrimary[client] < 0 && g_SpawnSecondary[client] < 0)
+	{
+		PrintToChat(client, "%s You haven't picked spawn weapons yet. Tick \"Spawn with\" on the loadout page.", PREFIX);
+		return Plugin_Handled;
+	}
+
+	g_SpawnEnabled[client] = !g_SpawnEnabled[client];
+	if (g_SpawnEnabled[client])
+	{
+		PrintToChat(client, "%s Spawn weapons \x04on\x01: you get your picks at every deathmatch spawn.", PREFIX);
+	}
+	else
+	{
+		PrintToChat(client, "%s Spawn weapons \x02off\x01: normal deathmatch weapons again.", PREFIX);
+	}
+
+	// Remember it across reconnects.
+	char steamid[32];
+	if (g_WeaponsDb != null && GetClientAuthId(client, AuthId_Steam2, steamid, sizeof(steamid), true))
+	{
+		char escaped[72];
+		g_WeaponsDb.Escape(steamid, escaped, sizeof(escaped));
+		char query[256];
+		FormatEx(query, sizeof(query), "UPDATE %sloadout_spawn SET enabled = %d WHERE steamid = '%s'",
+			g_WeaponsPrefix, g_SpawnEnabled[client] ? 1 : 0, escaped);
+		g_WeaponsDb.Query(OnSpawnToggleSaved, query);
+	}
+	return Plugin_Handled;
+}
+
+public void OnSpawnToggleSaved(Database db, DBResultSet results, const char[] error, any data)
+{
+	if (results == null)
+	{
+		LogError("Saving the spawn weapons switch failed: %s", error);
+	}
 }
