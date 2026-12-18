@@ -32,6 +32,8 @@ export const MAPS = [
   "de_shortnuke",
 ];
 
+export type WorkshopMap = { id: string; name: string };
+
 export type Player = {
   userid: number;
   name: string;
@@ -115,3 +117,5 @@ export function modeFromCvars(type: number, mode: number): GameModeKey | "unknow
 // Input checks: everything that ends up in an RCON command is validated.
 export const isMapName = (s: string) => /^[A-Za-z0-9_\-/]{1,64}$/.test(s);
 export const isWorkshopId = (s: string) => /^\d{6,12}$/.test(s);
+// Only ever shown in the dashboard, never sent to the server.
+export const isWorkshopMapName = (s: string) => /^[^\p{Cc}]{1,60}$/u.test(s);

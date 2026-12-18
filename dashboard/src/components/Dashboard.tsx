@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ServerStatus } from "@/lib/server";
+import WorkshopMapsDialog from "@/components/WorkshopMapsDialog";
+import type { ServerStatus, WorkshopMap } from "@/lib/server";
 
 type Offline = { online: false; stopped?: boolean; error: string };
 type Status = ServerStatus | Offline | null;
@@ -15,11 +16,12 @@ type Props = {
 
 const POLL_MS = 10_000;
 
-async function post(body: Record<string, unknown>) {
-  const res = await fetch("/api/action", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    cache: "no-store",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
     window.location.href = "/login";
@@ -27,8 +29,14 @@ async function post(body: Record<string, unknown>) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
-  return data as { message?: string; output?: string };
+  return data as T;
 }
+
+const post = (body: Record<string, unknown>) =>
+  request<{ message?: string; output?: string }>("/api/action", "POST", body);
+
+const WORKSHOP_MAPS_URL = "/api/workshop-maps";
+type WorkshopMaps = { maps: WorkshopMap[] };
 
 export default function Dashboard({ maps, modes }: Props) {
   const [status, setStatus] = useState<Status>(null);
@@ -36,6 +44,9 @@ export default function Dashboard({ maps, modes }: Props) {
   const [busy, setBusy] = useState(false);
   const [map, setMap] = useState(maps[0]);
   const [workshopId, setWorkshopId] = useState("");
+  const [savedMaps, setSavedMaps] = useState<WorkshopMap[]>([]);
+  const [savedId, setSavedId] = useState("");
+  const [editingMaps, setEditingMaps] = useState(false);
   const [botCount, setBotCount] = useState(10);
   const [command, setCommand] = useState("");
   const [log, setLog] = useState<LogLine[]>([]);
@@ -73,6 +84,14 @@ export default function Dashboard({ maps, modes }: Props) {
   }, [refresh]);
 
   useEffect(() => {
+    request<WorkshopMaps>(WORKSHOP_MAPS_URL)
+      .then((data) => setSavedMaps(data.maps))
+      .catch((err) =>
+        setNotice({ kind: "error", text: `Could not load the saved maps: ${err.message}` }),
+      );
+  }, []);
+
+  useEffect(() => {
     logEnd.current?.scrollIntoView({ behavior: "smooth" });
   }, [log]);
 
@@ -107,6 +126,17 @@ export default function Dashboard({ maps, modes }: Props) {
     }
   }
 
+  async function saveMap(id: string, name: string) {
+    const data = await request<WorkshopMaps>(WORKSHOP_MAPS_URL, "POST", { id, name });
+    setSavedMaps(data.maps);
+    setSavedId(id);
+  }
+
+  async function removeMap(id: string) {
+    const data = await request<WorkshopMaps>(`${WORKSHOP_MAPS_URL}?id=${id}`, "DELETE");
+    setSavedMaps(data.maps);
+  }
+
   async function logout() {
     await fetch("/api/logout", { method: "POST" });
     window.location.href = "/login";
@@ -114,6 +144,8 @@ export default function Dashboard({ maps, modes }: Props) {
 
   const online = status?.online === true ? status : null;
   const stopped = status?.online === false && status.stopped === true;
+  // Nothing picked yet, or the picked map was removed: use the first one.
+  const savedMap = savedMaps.find((m) => m.id === savedId) ?? savedMaps[0];
   const humans = online?.players.filter((p) => !p.bot) ?? [];
   const bots = online?.players.filter((p) => p.bot) ?? [];
 
@@ -178,8 +210,31 @@ export default function Dashboard({ maps, modes }: Props) {
           </div>
 
           <h3>Workshop map</h3>
+          <div className="row">
+            <select
+              aria-label="Saved Workshop map"
+              value={savedMap?.id ?? ""}
+              onChange={(e) => setSavedId(e.target.value)}
+              disabled={!online || !savedMap}
+            >
+              {!savedMap && <option value="">No saved maps</option>}
+              {savedMaps.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+            <button onClick={() => setEditingMaps(true)}>Edit list</button>
+            <button
+              className="primary"
+              disabled={busy || !online || !savedMap}
+              onClick={() => savedMap && run({ action: "workshop", id: savedMap.id })}
+            >
+              Load
+            </button>
+          </div>
           <form
-            className="row"
+            className="row spaced"
             onSubmit={(e) => {
               e.preventDefault();
               run({ action: "workshop", id: workshopId });
@@ -364,6 +419,16 @@ export default function Dashboard({ maps, modes }: Props) {
           )}
         </section>
       </div>
+
+      {editingMaps && (
+        <WorkshopMapsDialog
+          maps={savedMaps}
+          initialId={workshopId}
+          onSave={saveMap}
+          onRemove={removeMap}
+          onClose={() => setEditingMaps(false)}
+        />
+      )}
     </main>
   );
 }

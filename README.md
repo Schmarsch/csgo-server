@@ -5,7 +5,7 @@ A private Counter-Strike: Global Offensive (legacy, 1.38.8.1) dedicated server i
 - Players join from the **standalone CS:GO** on Steam (App ID **4465480**)
 - Skins, knives and gloves (`!ws`, `!knife`, `!gloves`)
 - Steam Workshop maps (`sm_mapws <id>`)
-- Web dashboard: map change, Workshop maps, game mode, bots, player list with kick, console, restart, stop/start
+- Web dashboard: map change, Workshop maps (with a saved list), game mode, bots, player list with kick, console, restart, stop/start
 
 ```mermaid
 flowchart LR
@@ -241,6 +241,14 @@ sudo docker compose ps
 
 CS2 took over CS:GO's Workshop (App 730). On the [Workshop page](https://steamcommunity.com/app/730/workshop/), turn on **"Show Incompatible Items"** in the sidebar to see the old CS:GO maps; CS2 maps won't load. The ID is the number after `?id=` in the URL. Old official map versions are uploaded as "[Compatibility Version …]".
 
+To reuse a map, save its ID and a name with **Edit list** in the dashboard; it then shows up in the Workshop dropdown. The list is a plain JSON file, `workshop-maps.json` in `STATE_PATH`:
+
+```json
+{
+  "123456789": "My aim map"
+}
+```
+
 ---
 
 ## Settings (.env)
@@ -248,7 +256,7 @@ CS2 took over CS:GO's Workshop (App 730). On the [Workshop page](https://steamco
 | Setting | Default | Meaning |
 |---|---|---|
 | `SERVER_PATH` | | Host folder with the server files |
-| `STATE_PATH` | | Folder (owned by `csgo`) for the Stop/Start switch, shared by both containers |
+| `STATE_PATH` | | Folder (owned by `csgo`) for the Stop/Start switch and the saved Workshop maps, shared by both containers |
 | `CSGO_UID` / `CSGO_GID` | | `id -u csgo` / `id -g csgo` on the host |
 | `GSLT` | | Server token for App ID 4465480 |
 | `PORT` | `27016` | Game port (UDP for players, TCP for RCON) |
