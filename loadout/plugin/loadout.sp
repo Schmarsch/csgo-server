@@ -10,12 +10,13 @@
  */
 
 #include <sourcemod>
+#include <sdktools>
 
 #pragma semicolon 1
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.0.0"
+#define PLUGIN_VERSION "1.1.0"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -24,6 +25,9 @@
 #define MAX_BYTES      800
 #define PART_TIMEOUT   120.0
 #define APPLY_COOLDOWN 10.0
+// Time for the skin plugins to reload and read the new values before the
+// weapons/gloves a player is holding get swapped for freshly skinned ones.
+#define REFRESH_DELAY  3.0
 
 #define TAG_KNIFE      0xF0
 #define TAG_GLOVES_T   0xF1
@@ -60,6 +64,18 @@ char g_Columns[][] =
 	/*44*/ "knife_gypsy_jackknife", /*45*/ "knife_stiletto", /*46*/ "knife_widowmaker",
 	/*47*/ "mp5sd", /*48*/ "knife_css", /*49*/ "knife_cord", /*50*/ "knife_canis",
 	/*51*/ "knife_outdoor", /*52*/ "knife_skeleton"
+};
+
+// Item definition index of each entry above (g_iWeaponDefIndex in kgns/weapons).
+int g_DefIndex[] =
+{
+	/* 0*/ 9, /* 1*/ 7, /* 2*/ 16, /* 3*/ 60, /* 4*/ 1, /* 5*/ 61, /* 6*/ 32, /* 7*/ 4, /* 8*/ 2,
+	/* 9*/ 36, /*10*/ 63, /*11*/ 3, /*12*/ 30, /*13*/ 64, /*14*/ 35, /*15*/ 25, /*16*/ 27, /*17*/ 29,
+	/*18*/ 14, /*19*/ 28, /*20*/ 34, /*21*/ 17, /*22*/ 33, /*23*/ 24, /*24*/ 19, /*25*/ 26, /*26*/ 10,
+	/*27*/ 13, /*28*/ 40, /*29*/ 8, /*30*/ 39, /*31*/ 38, /*32*/ 11, /*33*/ 507, /*34*/ 508, /*35*/ 500,
+	/*36*/ 514, /*37*/ 515, /*38*/ 505, /*39*/ 516, /*40*/ 509, /*41*/ 512, /*42*/ 506,
+	/*43*/ 519, /*44*/ 520, /*45*/ 522, /*46*/ 523, /*47*/ 23, /*48*/ 503, /*49*/ 517,
+	/*50*/ 518, /*51*/ 521, /*52*/ 525
 };
 
 Database g_WeaponsDb;
@@ -425,7 +441,23 @@ void ApplyCode(int client, const char[] code)
 		FormatEx(query[len], sizeof(query) - len, " WHERE steamid = '%s'", escaped);
 		txn.AddQuery(query);
 
-		g_WeaponsDb.Execute(txn, OnWeaponsSaved, OnSaveFailed, userid);
+		// Remember what changed, so only those weapons get swapped afterwards.
+		int maskLo = 0;
+		int maskHi = 0;
+		bool knifeChanged = knife != -2;
+		for (int w = 0; w < count; w++)
+		{
+			if (!weaponSet[w]) continue;
+			if (w < 32) maskLo |= (1 << w);
+			else maskHi |= (1 << (w - 32));
+			if (IsKnifeIndex(w)) knifeChanged = true;
+		}
+		DataPack pack = new DataPack();
+		pack.WriteCell(userid);
+		pack.WriteCell(maskLo);
+		pack.WriteCell(maskHi);
+		pack.WriteCell(knifeChanged);
+		g_WeaponsDb.Execute(txn, OnWeaponsSaved, OnSaveFailed, pack);
 	}
 
 	if (anyGloves)
@@ -455,7 +487,9 @@ void ApplyCode(int client, const char[] code)
 		FormatEx(query[len], sizeof(query) - len, " WHERE steamid = '%s'", escaped);
 		txn.AddQuery(query);
 
-		g_GlovesDb.Execute(txn, OnGlovesSaved, OnSaveFailed, userid);
+		DataPack pack = new DataPack();
+		pack.WriteCell(userid);
+		g_GlovesDb.Execute(txn, OnGlovesSaved, OnSaveFailed, pack);
 	}
 
 	PrintToChat(client, "%s Saving %d weapon skin(s)%s%s...", PREFIX, weaponCount,
@@ -477,35 +511,295 @@ void BadCode(int client)
 // Saving
 // ---------------------------------------------------------------------------
 
-public void OnWeaponsSaved(Database db, any userid, int numQueries, DBResultSet[] results, any[] queryData)
+public void OnWeaponsSaved(Database db, any data, int numQueries, DBResultSet[] results, any[] queryData)
 {
 	// The weapons plugin reads a player's skins from the database when it
 	// loads, so reloading it picks up the new values for everyone.
 	ServerCommand("sm plugins reload weapons");
-	NotifySaved(userid, "Weapon skins");
-}
 
-public void OnGlovesSaved(Database db, any userid, int numQueries, DBResultSet[] results, any[] queryData)
-{
-	ServerCommand("sm plugins reload gloves");
-	NotifySaved(userid, "Gloves");
-}
-
-void NotifySaved(int userid, const char[] what)
-{
-	int client = GetClientOfUserId(userid);
+	DataPack pack = view_as<DataPack>(data);
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
 	if (client > 0 && IsClientInGame(client))
 	{
-		PrintToChat(client, "%s %s saved. You'll see them after your next respawn.", PREFIX, what);
+		PrintToChat(client, "%s Weapon skins saved, applying...", PREFIX);
 	}
+	// The timer closes the pack when it's done.
+	CreateTimer(REFRESH_DELAY, Timer_RefreshWeapons, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
 }
 
-public void OnSaveFailed(Database db, any userid, int numQueries, const char[] error, int failIndex, any[] queryData)
+public void OnGlovesSaved(Database db, any data, int numQueries, DBResultSet[] results, any[] queryData)
 {
+	ServerCommand("sm plugins reload gloves");
+
+	DataPack pack = view_as<DataPack>(data);
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	if (client > 0 && IsClientInGame(client))
+	{
+		PrintToChat(client, "%s Gloves saved, applying...", PREFIX);
+	}
+	CreateTimer(REFRESH_DELAY, Timer_RefreshGloves, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
+}
+
+public void OnSaveFailed(Database db, any data, int numQueries, const char[] error, int failIndex, any[] queryData)
+{
+	DataPack pack = view_as<DataPack>(data);
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	delete pack;
+
 	LogError("Saving a loadout failed (query %d): %s", failIndex, error);
-	int client = GetClientOfUserId(userid);
 	if (client > 0 && IsClientInGame(client))
 	{
 		PrintToChat(client, "%s Saving failed. The admin can find the reason in the SourceMod error log.", PREFIX);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Applying without a respawn
+// ---------------------------------------------------------------------------
+
+// Swaps the weapons the player is carrying for freshly given ones, the same
+// way the weapons plugin does when a skin is picked in !ws. Its item hook
+// puts the new skin on the new weapon.
+public Action Timer_RefreshWeapons(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int maskLo = pack.ReadCell();
+	int maskHi = pack.ReadCell();
+	bool knifeChanged = view_as<bool>(pack.ReadCell());
+
+	if (client <= 0 || !IsClientInGame(client))
+	{
+		return Plugin_Stop;
+	}
+	if (!IsPlayerAlive(client))
+	{
+		PrintToChat(client, "%s Your new skins will be there when you respawn.", PREFIX);
+		return Plugin_Stop;
+	}
+
+	// Collect first, then swap: swapping changes the weapon list.
+	int weapons[64];
+	int indexes[64];
+	int found = 0;
+	int size = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+	for (int i = 0; i < size && found < sizeof(weapons); i++)
+	{
+		int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+		if (weapon <= MaxClients || !IsValidEntity(weapon))
+		{
+			continue;
+		}
+
+		int def = GetEntProp(weapon, Prop_Send, "m_iItemDefinitionIndex");
+		bool knife = IsKnifeDefIndex(def);
+		int index = IndexByDefIndex(def);
+		bool wanted = false;
+		if (knife)
+		{
+			wanted = knifeChanged;
+		}
+		else if (index >= 0)
+		{
+			wanted = (index < 32) ? (maskLo & (1 << index)) != 0 : (maskHi & (1 << (index - 32))) != 0;
+		}
+		if (!wanted)
+		{
+			continue;
+		}
+
+		// Leave weapons picked up from other players alone, like the weapons plugin does.
+		int previousOwner = GetEntPropEnt(weapon, Prop_Send, "m_hPrevOwner");
+		if (previousOwner > 0 && previousOwner != client)
+		{
+			continue;
+		}
+
+		weapons[found] = weapon;
+		indexes[found] = knife ? -1 : index;
+		found++;
+	}
+
+	for (int i = 0; i < found; i++)
+	{
+		SwapWeapon(client, weapons[i], indexes[i]);
+	}
+
+	if (found > 0)
+	{
+		PrintToChat(client, "%s Done, your new skins are on.", PREFIX);
+	}
+	else
+	{
+		PrintToChat(client, "%s Done. Your new skins show up on those weapons the next time you get them.", PREFIX);
+	}
+	return Plugin_Stop;
+}
+
+// index = entry in g_Columns, or -1 for the knife.
+void SwapWeapon(int client, int weapon, int index)
+{
+	bool wasActive = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
+	int clip = -1;
+	int reserve = -1;
+	int ammo = -1;
+	int offset = -1;
+
+	if (index >= 0)
+	{
+		int ammoType = GetEntProp(weapon, Prop_Data, "m_iPrimaryAmmoType");
+		if (ammoType >= 0)
+		{
+			offset = FindDataMapInfo(client, "m_iAmmo") + ammoType * 4;
+			ammo = GetEntData(client, offset);
+		}
+		clip = GetEntProp(weapon, Prop_Send, "m_iClip1");
+		reserve = GetEntProp(weapon, Prop_Send, "m_iPrimaryReserveAmmoCount");
+	}
+
+	RemovePlayerItem(client, weapon);
+	AcceptEntityInput(weapon, "KillHierarchy");
+
+	char classname[48];
+	if (index >= 0)
+	{
+		FormatEx(classname, sizeof(classname), "weapon_%s", g_Columns[index]);
+	}
+	else
+	{
+		// The weapons plugin turns this into the player's chosen knife.
+		strcopy(classname, sizeof(classname), "weapon_knife");
+	}
+
+	int fresh = GivePlayerItem(client, classname);
+	if (fresh == -1)
+	{
+		return;
+	}
+
+	if (index >= 0)
+	{
+		if (clip != -1) SetEntProp(fresh, Prop_Send, "m_iClip1", clip);
+		if (reserve != -1) SetEntProp(fresh, Prop_Send, "m_iPrimaryReserveAmmoCount", reserve);
+		if (offset != -1 && ammo != -1)
+		{
+			DataPack ammoPack;
+			CreateDataTimer(0.1, Timer_RestoreAmmo, ammoPack, TIMER_FLAG_NO_MAPCHANGE);
+			ammoPack.WriteCell(GetClientUserId(client));
+			ammoPack.WriteCell(offset);
+			ammoPack.WriteCell(ammo);
+		}
+	}
+
+	if (wasActive)
+	{
+		DataPack selectPack;
+		CreateDataTimer(0.1, Timer_SelectWeapon, selectPack, TIMER_FLAG_NO_MAPCHANGE);
+		selectPack.WriteCell(GetClientUserId(client));
+		selectPack.WriteCell(EntIndexToEntRef(fresh));
+	}
+}
+
+public Action Timer_RestoreAmmo(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int offset = pack.ReadCell();
+	int ammo = pack.ReadCell();
+	if (client > 0 && IsClientInGame(client) && IsPlayerAlive(client))
+	{
+		SetEntData(client, offset, ammo, 4, true);
+	}
+	return Plugin_Stop;
+}
+
+public Action Timer_SelectWeapon(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int weapon = EntRefToEntIndex(pack.ReadCell());
+	if (client > 0 && IsClientInGame(client) && IsPlayerAlive(client) && weapon != INVALID_ENT_REFERENCE)
+	{
+		char classname[64];
+		GetEntityClassname(weapon, classname, sizeof(classname));
+		FakeClientCommandEx(client, "use %s", classname);
+	}
+	return Plugin_Stop;
+}
+
+// Asks the gloves plugin to put the gloves on again, the same way its own
+// !gloves menu does after a choice.
+public Action Timer_RefreshGloves(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	if (client <= 0 || !IsClientInGame(client) || !IsPlayerAlive(client))
+	{
+		return Plugin_Stop;
+	}
+
+	Handle gloves = FindPluginByFile("gloves.smx");
+	Function give = INVALID_FUNCTION;
+	if (gloves != null)
+	{
+		give = GetFunctionByName(gloves, "GivePlayerGloves");
+	}
+	if (give == INVALID_FUNCTION)
+	{
+		PrintToChat(client, "%s Your new gloves will be there when you respawn.", PREFIX);
+		return Plugin_Stop;
+	}
+
+	// Clear the active weapon for a moment so the view model redraws.
+	int active = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+	if (active != -1)
+	{
+		SetEntPropEnt(client, Prop_Send, "m_hActiveWeapon", -1);
+	}
+
+	Call_StartFunction(gloves, give);
+	Call_PushCell(client);
+	Call_Finish();
+
+	if (active != -1)
+	{
+		DataPack activePack;
+		CreateDataTimer(0.1, Timer_RestoreActive, activePack, TIMER_FLAG_NO_MAPCHANGE);
+		activePack.WriteCell(GetClientUserId(client));
+		activePack.WriteCell(EntIndexToEntRef(active));
+	}
+	return Plugin_Stop;
+}
+
+public Action Timer_RestoreActive(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int weapon = EntRefToEntIndex(pack.ReadCell());
+	if (client > 0 && IsClientInGame(client) && IsPlayerAlive(client) && weapon != INVALID_ENT_REFERENCE)
+	{
+		SetEntPropEnt(client, Prop_Send, "m_hActiveWeapon", weapon);
+	}
+	return Plugin_Stop;
+}
+
+bool IsKnifeDefIndex(int def)
+{
+	// 42 / 59: default CT / T knife, 500..525: the other knives.
+	return def == 42 || def == 59 || (def >= 500 && def <= 525);
+}
+
+int IndexByDefIndex(int def)
+{
+	for (int i = 0; i < sizeof(g_DefIndex); i++)
+	{
+		if (g_DefIndex[i] == def)
+		{
+			return i;
+		}
+	}
+	return -1;
 }
