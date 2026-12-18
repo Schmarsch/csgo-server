@@ -13,7 +13,7 @@ type Props = {
   modes: { key: string; label: string }[];
 };
 
-const POLL_MS = 5000;
+const POLL_MS = 10_000;
 
 async function post(body: Record<string, unknown>) {
   const res = await fetch("/api/action", {
@@ -50,10 +50,26 @@ export default function Dashboard({ maps, modes }: Props) {
     setStatus(await res.json());
   }, []);
 
+  // Poll only while the tab is visible: every poll runs `status` over RCON,
+  // and srcds prints the output of every RCON command to its console/log.
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, POLL_MS);
-    return () => clearInterval(t);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (timer) return;
+      refresh();
+      timer = setInterval(refresh, POLL_MS);
+    };
+    const stop = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+    };
+    const onVisibility = () => (document.visibilityState === "visible" ? start() : stop());
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refresh]);
 
   useEffect(() => {

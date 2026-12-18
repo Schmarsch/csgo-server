@@ -1,3 +1,10 @@
+# Keep container logs from growing forever: 3 files of 10 MB per container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   csgo:
     build:
@@ -11,6 +18,7 @@ services:
     stdin_open: true          # lets you type into the server console
     tty: true                 #   via: docker attach csgo
     restart: unless-stopped   # also what makes "Restart" in the dashboard work
+    logging: *logging
     env_file: .env
     volumes:
       - ${SERVER_PATH}:/server
@@ -21,6 +29,7 @@ services:
     container_name: csgo-dashboard
     network_mode: host
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - csgo
     # Listed one by one on purpose: .env also contains PORT (the game port),
