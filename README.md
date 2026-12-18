@@ -152,6 +152,10 @@ Check: `sm exts list` shows PTaH, `sm plugins list` shows "Weapons & Knives" and
 
 > Skin changers break Valve's rules for community servers and could get the server token banned. Fine for a private server among friends; that's your call.
 
+### Loadout codes (optional)
+
+A web page where players pick skins, knife and gloves with pictures, and a plugin that applies the result from a chat command (`/lo …`). Setup and details: [loadout/README.md](loadout/README.md).
+
 ### Admin rights
 
 Find your Steam ID with `status` in the server console while connected, then:
@@ -224,7 +228,7 @@ sudo docker compose ps
 | Rebuild after code changes | `sudo docker compose up -d --build` |
 
 **In-game (admins):** `!admin`, `!map de_inferno`, `!kick name`
-**In-game (everyone):** `!ws`, `!knife`, `!gloves`, `!rtvws <workshop id>`
+**In-game (everyone):** `!ws`, `!knife`, `!gloves`, `!rtvws <workshop id>`, `/lo …` (loadout code from the builder page)
 **Server console:** `sm_mapws <workshop id>`, `sm_serverfix_status`, `sm plugins list`
 
 ### Workshop maps

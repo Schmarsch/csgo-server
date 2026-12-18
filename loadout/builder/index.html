@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CS:GO Loadout Builder</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Loadout Builder</h1>
+        <p class="muted">Pick skins, knife and gloves, then paste the code into the CS:GO chat on the server.</p>
+      </div>
+      <div class="top-actions">
+        <button id="import-btn" class="ghost">Import code</button>
+        <button id="clear-btn" class="ghost">Clear all</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <nav class="sidebar" aria-label="Weapons">
+        <div class="tabs" id="tabs" role="tablist"></div>
+        <ul class="weapon-list" id="weapon-list"></ul>
+      </nav>
+
+      <section class="picker" aria-label="Skins">
+        <div class="picker-head">
+          <h2 id="picker-title">Choose a weapon</h2>
+          <input id="search" type="search" placeholder="Search skins" autocomplete="off" />
+        </div>
+        <div class="grid" id="grid"></div>
+      </section>
+
+      <aside class="side">
+        <section class="card" id="editor" hidden></section>
+
+        <section class="card">
+          <h2>Your loadout</h2>
+          <ul class="summary" id="summary"></ul>
+          <button id="create-btn" class="primary wide">Create code</button>
+        </section>
+
+        <section class="card" id="output" hidden>
+          <h2>Paste into CS:GO</h2>
+          <ol class="howto">
+            <li>Join the server.</li>
+            <li>Open the chat (<kbd>Y</kbd>), paste <strong>one line</strong>, press <kbd>Enter</kbd>.</li>
+            <li>Repeat for every line, in any order.</li>
+            <li>Your new skins appear after your next respawn.</li>
+          </ol>
+          <ul class="commands" id="commands"></ul>
+          <p class="hint">Lines starting with <code>/lo</code> don't show up in the chat for other players.</p>
+        </section>
+      </aside>
+    </main>
+
+    <dialog id="import-dialog">
+      <form method="dialog" class="dialog-body">
+        <h2>Import a code</h2>
+        <p class="muted">Paste the lines from an earlier code to edit that loadout.</p>
+        <textarea id="import-text" rows="6" spellcheck="false"></textarea>
+        <p class="error" id="import-error"></p>
+        <div class="dialog-actions">
+          <button value="cancel" class="ghost">Cancel</button>
+          <button id="import-confirm" value="default" class="primary">Import</button>
+        </div>
+      </form>
+    </dialog>
+
+    <footer class="footer">
+      Skin lists from the server's skin plugins (kgns). Names, float ranges and images from
+      <a href="https://github.com/ByMykel/CSGO-API" rel="noopener">ByMykel/CSGO-API</a> (MIT). Images are hosted by Steam;
+      they're current renders, so some older weapon models look slightly different in CS:GO.
+      <span id="data-date"></span>
+    </footer>
+  </body>
+</html>
