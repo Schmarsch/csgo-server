@@ -1,4 +1,4 @@
-import { encode, decode, toCommands, fromCommands } from "./codec.js";
+import { encode, decode, toCommands, fromCommands, SLOT_CHOICES } from "./codec.js";
 
 const STORAGE_KEY = "csgo-loadout-v1";
 const CATEGORIES = ["Pistols", "SMGs", "Rifles", "Heavy", "Knives", "Gloves"];
@@ -15,7 +15,14 @@ let state = emptyState();
 const view = { cat: "Rifles", weapon: null, glove: null, team: "both", search: "" };
 
 function emptyState() {
-  return { weapons: {}, knife: null, gloves: { T: null, CT: null }, spawn: { primary: null, secondary: null } };
+  return {
+    weapons: {},
+    knife: null,
+    gloves: { T: null, CT: null },
+    spawn: { primary: null, secondary: null },
+    // Loadout slots, bit n = SLOT_CHOICES[n].alt (e.g. M4A1-S instead of M4A4)
+    slots: 0,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -80,6 +87,7 @@ function restore() {
         ...saved,
         gloves: { ...empty.gloves, ...saved.gloves },
         spawn: { ...empty.spawn, ...saved.spawn },
+        slots: Number.isInteger(saved.slots) ? saved.slots : 0,
       };
     }
   } catch {
@@ -90,6 +98,7 @@ function restore() {
 function changed() {
   save();
   renderList();
+  renderSlots();
   renderSummary();
   $("output").hidden = true;
 }
@@ -450,6 +459,32 @@ function renderEditor() {
   box.hidden = children.length === 0;
 }
 
+function renderSlots() {
+  $("slots").replaceChildren(
+    ...SLOT_CHOICES.map((choice, n) => {
+      const alt = (state.slots & (1 << n)) !== 0;
+      const option = (useAlt, label) =>
+        h(
+          "button",
+          {
+            "aria-pressed": String(alt === useAlt),
+            onclick: () => {
+              state.slots = useAlt ? state.slots | (1 << n) : state.slots & ~(1 << n);
+              changed();
+            },
+          },
+          label,
+        );
+      return h(
+        "li",
+        {},
+        h("span", { class: "grow" }, choice.slot),
+        h("div", { class: "segmented", role: "group", "aria-label": choice.slot }, option(false, choice.def), option(true, choice.alt)),
+      );
+    }),
+  );
+}
+
 function summaryItem(title, sub, onremove) {
   return h(
     "li",
@@ -500,6 +535,15 @@ function renderSummary() {
       }),
     );
   }
+  if (state.slots) {
+    const names = SLOT_CHOICES.filter((_, n) => state.slots & (1 << n)).map((c) => c.alt);
+    items.push(
+      summaryItem(`Loadout slots: ${names.join(", ")}`, "Instead of the default weapons", () => {
+        state.slots = 0;
+        changed();
+      }),
+    );
+  }
   for (const t of ["T", "CT"]) {
     const g = state.gloves[t];
     if (!g) continue;
@@ -525,6 +569,7 @@ function renderSummary() {
 function renderAll() {
   renderTabs();
   renderList();
+  renderSlots();
   renderGrid();
   renderEditor();
   renderSummary();
@@ -548,6 +593,8 @@ function currentLoadout() {
     glovesCT: state.gloves.CT,
     // Always sent, so unticking "Spawn with" also clears it on the server.
     spawn: { primary: state.spawn.primary ?? null, secondary: state.spawn.secondary ?? null },
+    // Always sent too, so switching back to a default weapon also reaches the server.
+    slots: state.slots,
   };
 }
 
@@ -594,6 +641,7 @@ function importCode(text) {
   next.gloves.T = loadout.glovesT;
   next.gloves.CT = loadout.glovesCT;
   if (loadout.spawn) next.spawn = { ...loadout.spawn };
+  if (loadout.slots != null) next.slots = loadout.slots;
   state = next;
   changed();
   renderAll();

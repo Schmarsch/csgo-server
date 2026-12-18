@@ -35,6 +35,10 @@ Players turn it on and off for themselves with **`!sw`** (or `sm_sw`); with it o
 
 Weapons are handed out through PTaH with the inventory lookup switched off, so players get exactly the weapon they picked (a legacy server has no inventory loadout, and CS:GO would otherwise give the slot's default, e.g. a P2000 instead of a USP-S).
 
+## Loadout slots
+
+Some buy-menu slots hold two weapons: M4A4 / M4A1-S, P2000 / USP-S, Five-SeveN / CZ75-Auto (CT), Tec-9 / CZ75-Auto (T), Desert Eagle / R8 Revolver and MP7 / MP5-SD. A legacy server has no inventory, so CS:GO always hands out the first one. Under **Loadout slots** on the page, each player picks which one they want. It's part of the code, saved per player in the table `loadout_slots`, and the plugin swaps the weapon whenever CS:GO hands out the default one: buying, round start or deathmatch. The buy menu still shows the default weapon's picture and price.
+
 ## Install the plugin
 
 Needs SourceMod 1.12, PTaH and the two skin plugins. On the VM, from the repo folder:

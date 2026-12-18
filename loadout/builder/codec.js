@@ -17,6 +17,8 @@
 //   0xF1 / 0xF2  gloves for T / CT: defindex u16, paint u16, wear u8 (0..100)
 //   0xF3         spawn weapons (deathmatch): primary u8, secondary u8
 //                (weapon list index, 0xFF = none)
+//   0xF4         loadout slots: u8 bit mask, bit n = SLOT_CHOICES[n].alt
+//                instead of .def (e.g. M4A1-S instead of M4A4)
 //
 // The byte string is base64url encoded (no padding) and split into parts of
 // at most PART_LEN characters, sent as:  !lo <part>/<total> <data>
@@ -28,6 +30,20 @@ export const TAG_GLOVES_T = 0xf1;
 export const TAG_GLOVES_CT = 0xf2;
 export const TAG_SPAWN = 0xf3;
 export const SPAWN_NONE = 0xff;
+export const TAG_SLOTS = 0xf4;
+
+// Buy-menu slots that hold two weapons. A legacy server has no inventory and
+// always hands out `def`; with the bit set the plugin hands out `alt`.
+// Same order as g_SlotDefault / g_SlotAlt in the plugin.
+export const SLOT_CHOICES = [
+  { slot: "CT rifle", def: "M4A4", alt: "M4A1-S" },
+  { slot: "CT starting pistol", def: "P2000", alt: "USP-S" },
+  { slot: "CT pistol", def: "Five-SeveN", alt: "CZ75-Auto" },
+  { slot: "T pistol", def: "Tec-9", alt: "CZ75-Auto" },
+  { slot: "Heavy pistol", def: "Desert Eagle", alt: "R8 Revolver" },
+  { slot: "SMG", def: "MP7", alt: "MP5-SD" },
+];
+export const SLOTS_MASK = (1 << SLOT_CHOICES.length) - 1;
 export const SEED_RANDOM = 0xffff;
 export const KNIFE_DEFAULT = 0;
 export const KNIFE_RANDOM = 0xff;
@@ -81,6 +97,7 @@ const clampWear = (f) => Math.max(0, Math.min(100, Math.round(Number(f) * 100)))
  *   glovesT: null | { def, paint, float },
  *   glovesCT: null | { def, paint, float },
  *   spawn: undefined | { primary: index|null, secondary: index|null },
+ *   slots: undefined | bit mask (see SLOT_CHOICES),
  * }
  * When spawn is given (even with both null), the server replaces the
  * player's spawn weapons with it; when it's left out they stay unchanged.
@@ -114,6 +131,12 @@ export function encode(loadout) {
   if (loadout.spawn) {
     const slot = (v) => (v == null ? SPAWN_NONE : v);
     b.push(TAG_SPAWN, slot(loadout.spawn.primary), slot(loadout.spawn.secondary));
+  }
+  if (loadout.slots != null) {
+    if (!Number.isInteger(loadout.slots) || loadout.slots & ~SLOTS_MASK) {
+      throw new Error(`Bad loadout slots ${loadout.slots}`);
+    }
+    b.push(TAG_SLOTS, loadout.slots);
   }
   b.push(...fletcher16(b));
   return toBase64Url(b);
@@ -163,6 +186,11 @@ export function decode(code) {
       const p = body[i++];
       const s = body[i++];
       out.spawn = { primary: p === SPAWN_NONE ? null : p, secondary: s === SPAWN_NONE ? null : s };
+    } else if (tag === TAG_SLOTS) {
+      need(1);
+      const v = body[i++];
+      if (v & ~SLOTS_MASK) throw new Error("Unknown loadout slot choice");
+      out.slots = v;
     } else {
       throw new Error(`Unknown entry type ${tag}`);
     }

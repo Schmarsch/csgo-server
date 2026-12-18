@@ -32,8 +32,18 @@ const cleared = { ...full, spawn: { primary: null, secondary: null } };
 assert.deepEqual(c.decode(c.encode(cleared)), cleared);
 assert.equal(c.decode(code).spawn, undefined);
 
+// loadout slots: none, all, and left out; bad values rejected
+for (const slots of [0, 1, 0b101010, c.SLOTS_MASK]) {
+  const withSlots = { ...full, slots };
+  assert.deepEqual(c.decode(c.encode(withSlots)), withSlots, `slots ${slots}`);
+}
+assert.equal(c.decode(code).slots, undefined);
+assert.throws(() => c.encode({ ...full, slots: c.SLOTS_MASK + 1 }));
+assert.throws(() => c.encode({ ...full, slots: 1.5 }));
+assert.equal(c.SLOT_CHOICES.length, 6);
+
 // every weapon slot (worst case size) still splits into chat-sized commands
-const all = { weapons: [], knife: "random", glovesT: full.glovesT, glovesCT: full.glovesCT };
+const all = { weapons: [], knife: "random", glovesT: full.glovesT, glovesCT: full.glovesCT, spawn: { primary: 1, secondary: 11 }, slots: c.SLOTS_MASK };
 for (let i = 0; i <= 52; i++) all.weapons.push({ index: i, paint: 1000 + i, float: 0.5, seed: 500, stattrak: i % 2 === 0 });
 const big = c.encode(all);
 const cmds = c.toCommands(big);

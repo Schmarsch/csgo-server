@@ -17,7 +17,7 @@
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.2.1"
+#define PLUGIN_VERSION "1.3.0"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -34,6 +34,8 @@
 #define TAG_GLOVES_T   0xF1
 #define TAG_GLOVES_CT  0xF2
 #define TAG_SPAWN      0xF3
+#define TAG_SLOTS      0xF4
+#define SLOTS_MASK     0x3F
 #define SPAWN_NONE     0xFF
 #define SEED_RANDOM    0xFFFF
 #define KNIFE_RANDOM   0xFF
@@ -92,11 +94,21 @@ char g_Parts[MAXPLAYERS + 1][MAX_PARTS][PART_LEN + 1];
 int g_PartsTotal[MAXPLAYERS + 1];
 float g_PartsTime[MAXPLAYERS + 1];
 float g_LastApply[MAXPLAYERS + 1];
+// Code sent before Steam confirmed the player's ID; applied once it does.
+char g_Pending[MAXPLAYERS + 1][MAX_CODE];
 
 // Spawn weapons (deathmatch): weapon list indexes, -1 = none.
 int g_SpawnPrimary[MAXPLAYERS + 1] = { -1, ... };
 int g_SpawnSecondary[MAXPLAYERS + 1] = { -1, ... };
 bool g_SpawnEnabled[MAXPLAYERS + 1] = { true, ... };
+// Loadout slot choices, one bit each (see g_SlotDefault / g_SlotAlt).
+int g_Slots[MAXPLAYERS + 1];
+
+// Buy-menu slots with two weapons. A legacy server has no inventory, so
+// CS:GO always hands out the first one; with the bit set we swap it.
+// The order matches SLOT_CHOICES in builder/codec.js.
+char g_SlotDefault[][] = { "weapon_m4a1", "weapon_hkp2000", "weapon_fiveseven", "weapon_tec9", "weapon_deagle", "weapon_mp7" };
+char g_SlotAlt[][] = { "weapon_m4a1_silencer", "weapon_usp_silencer", "weapon_cz75a", "weapon_cz75a", "weapon_revolver", "weapon_mp5sd" };
 
 ConVar g_GameType;
 ConVar g_GameMode;
@@ -140,12 +152,27 @@ public Action OnWeaponCanUsePre(int client, int weapon, bool &canUse)
 // server has no inventory loadout to look at.
 public Action OnGiveNamedItemPre(int client, char classname[64], CEconItemView &item, bool &ignoredView, bool &originNull, float origin[3])
 {
-	if (!g_Giving)
+	if (g_Giving)
+	{
+		ignoredView = true;
+		return Plugin_Changed;
+	}
+	// Loadout slots: e.g. M4A1-S instead of M4A4, wherever the weapon
+	// comes from (buy menu, round start, deathmatch).
+	if (client < 1 || client > MaxClients || g_Slots[client] == 0)
 	{
 		return Plugin_Continue;
 	}
-	ignoredView = true;
-	return Plugin_Changed;
+	for (int i = 0; i < sizeof(g_SlotDefault); i++)
+	{
+		if ((g_Slots[client] & (1 << i)) && StrEqual(classname, g_SlotDefault[i]))
+		{
+			strcopy(classname, sizeof(classname), g_SlotAlt[i]);
+			ignoredView = true;
+			return Plugin_Changed;
+		}
+	}
+	return Plugin_Continue;
 }
 
 int GiveItem(int client, const char[] classname)
@@ -197,21 +224,28 @@ public void OnWeaponsDbConnected(Database db, const char[] error, any data)
 	g_WeaponsDb = db;
 	g_WeaponsSqlite = IsSqlite(db);
 
-	// Our own table for spawn weapons, next to the weapons plugin's tables.
+	// Our own tables for spawn weapons and loadout slots, next to the
+	// weapons plugin's tables.
 	char query[512];
+	Transaction txn = new Transaction();
 	FormatEx(query, sizeof(query),
 		"CREATE TABLE IF NOT EXISTS %sloadout_spawn (steamid varchar(32) NOT NULL PRIMARY KEY, primary_index int NOT NULL DEFAULT -1, secondary_index int NOT NULL DEFAULT -1, enabled int NOT NULL DEFAULT 1)",
 		g_WeaponsPrefix);
-	db.Query(OnSpawnTableReady, query);
+	txn.AddQuery(query);
+	FormatEx(query, sizeof(query),
+		"CREATE TABLE IF NOT EXISTS %sloadout_slots (steamid varchar(32) NOT NULL PRIMARY KEY, slots int NOT NULL DEFAULT 0)",
+		g_WeaponsPrefix);
+	txn.AddQuery(query);
+	db.Execute(txn, OnTablesReady, OnTablesFailed);
 }
 
-public void OnSpawnTableReady(Database db, DBResultSet results, const char[] error, any data)
+public void OnTablesFailed(Database db, any data, int numQueries, const char[] error, int failIndex, any[] queryData)
 {
-	if (results == null)
-	{
-		LogError("Cannot create the loadout_spawn table: %s", error);
-		return;
-	}
+	LogError("Cannot create the loadout tables: %s", error);
+}
+
+public void OnTablesReady(Database db, any data, int numQueries, DBResultSet[] results, any[] queryData)
+{
 	// Players already on the server (plugin loaded late).
 	for (int client = 1; client <= MaxClients; client++)
 	{
@@ -224,10 +258,34 @@ public void OnSpawnTableReady(Database db, DBResultSet results, const char[] err
 
 public void OnClientPostAdminCheck(int client)
 {
-	if (!IsFakeClient(client) && g_WeaponsDb != null)
+	if (IsFakeClient(client))
+	{
+		return;
+	}
+	if (g_WeaponsDb != null)
 	{
 		LoadSpawnWeapons(client);
 	}
+	if (g_Pending[client][0] != '\0')
+	{
+		// Give the skin plugins a moment to load this player's data first.
+		CreateTimer(2.0, Timer_ApplyPending, GetClientUserId(client), TIMER_FLAG_NO_MAPCHANGE);
+	}
+}
+
+public Action Timer_ApplyPending(Handle timer, int userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client == 0 || g_Pending[client][0] == '\0')
+	{
+		return Plugin_Stop;
+	}
+	char code[MAX_CODE];
+	strcopy(code, sizeof(code), g_Pending[client]);
+	g_Pending[client][0] = '\0';
+	PrintToChat(client, "%s Steam confirmed your ID, applying your loadout now.", PREFIX);
+	ApplyCode(client, code);
+	return Plugin_Stop;
 }
 
 void LoadSpawnWeapons(int client)
@@ -244,6 +302,29 @@ void LoadSpawnWeapons(int client)
 		"SELECT primary_index, secondary_index, enabled FROM %sloadout_spawn WHERE steamid = '%s'",
 		g_WeaponsPrefix, escaped);
 	g_WeaponsDb.Query(OnSpawnWeaponsLoaded, query, GetClientUserId(client));
+
+	FormatEx(query, sizeof(query),
+		"SELECT slots FROM %sloadout_slots WHERE steamid = '%s'",
+		g_WeaponsPrefix, escaped);
+	g_WeaponsDb.Query(OnSlotsLoaded, query, GetClientUserId(client));
+}
+
+public void OnSlotsLoaded(Database db, DBResultSet results, const char[] error, any userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client <= 0)
+	{
+		return;
+	}
+	if (results == null)
+	{
+		LogError("Loading loadout slots failed: %s", error);
+		return;
+	}
+	if (results.FetchRow())
+	{
+		g_Slots[client] = results.FetchInt(0) & SLOTS_MASK;
+	}
 }
 
 public void OnSpawnWeaponsLoaded(Database db, DBResultSet results, const char[] error, any userid)
@@ -287,10 +368,12 @@ bool IsSqlite(Database db)
 public void OnClientDisconnect(int client)
 {
 	ClearParts(client);
+	g_Pending[client][0] = '\0';
 	g_LastApply[client] = 0.0;
 	g_SpawnPrimary[client] = -1;
 	g_SpawnSecondary[client] = -1;
 	g_SpawnEnabled[client] = true;
+	g_Slots[client] = 0;
 }
 
 void ClearParts(int client)
@@ -460,6 +543,8 @@ void ApplyCode(int client, const char[] code)
 	bool spawnSet = false;    // code carries spawn weapons (possibly "none")
 	int spawnPrimary = -1;
 	int spawnSecondary = -1;
+	bool slotsSet = false;    // code carries loadout slot choices
+	int slots = 0;
 
 	int i = 1;
 	int end = length - 2;
@@ -520,6 +605,13 @@ void ApplyCode(int client, const char[] code)
 			spawnPrimary = (p == SPAWN_NONE) ? -1 : p;
 			spawnSecondary = (s == SPAWN_NONE) ? -1 : s;
 		}
+		else if (tag == TAG_SLOTS)
+		{
+			if (i + 1 > end) { BadCode(client); return; }
+			slots = bytes[i++];
+			if (slots & ~SLOTS_MASK) { BadCode(client); return; }
+			slotsSet = true;
+		}
 		else
 		{
 			BadCode(client);
@@ -530,7 +622,10 @@ void ApplyCode(int client, const char[] code)
 	char steamid[32];
 	if (!GetClientAuthId(client, AuthId_Steam2, steamid, sizeof(steamid), true))
 	{
-		PrintToChat(client, "%s Steam hasn't confirmed your ID yet. Try again in a moment.", PREFIX);
+		// The code is valid; keep it until Steam confirms the ID
+		// (OnClientPostAdminCheck), instead of making the player paste it again.
+		strcopy(g_Pending[client], sizeof(g_Pending[]), code);
+		PrintToChat(client, "%s Code received. Steam hasn't confirmed your ID yet, so it will be applied automatically as soon as it does.", PREFIX);
 		return;
 	}
 
@@ -541,7 +636,7 @@ void ApplyCode(int client, const char[] code)
 		if (weaponSet[w]) weaponCount++;
 	}
 	bool anySkins = weaponCount > 0 || knife != -2;
-	bool anyWeapons = anySkins || spawnSet;   // all of these live in the weapons database
+	bool anyWeapons = anySkins || spawnSet || slotsSet;   // all of these live in the weapons database
 	bool anyGloves = gloveSet[0] || gloveSet[1];
 
 	if (!anyWeapons && !anyGloves)
@@ -608,6 +703,20 @@ void ApplyCode(int client, const char[] code)
 			g_SpawnSecondary[client] = spawnSecondary;
 		}
 
+		if (slotsSet)
+		{
+			FormatEx(query, sizeof(query), "INSERT %s INTO %sloadout_slots (steamid) VALUES ('%s')",
+				g_WeaponsSqlite ? "OR IGNORE" : "IGNORE", g_WeaponsPrefix, escaped);
+			txn.AddQuery(query);
+			FormatEx(query, sizeof(query),
+				"UPDATE %sloadout_slots SET slots = %d WHERE steamid = '%s'",
+				g_WeaponsPrefix, slots, escaped);
+			txn.AddQuery(query);
+
+			// Takes effect for the next weapon CS:GO hands out.
+			g_Slots[client] = slots;
+		}
+
 		// Remember what changed, so only those weapons get swapped afterwards.
 		int maskLo = 0;
 		int maskHi = 0;
@@ -661,8 +770,11 @@ void ApplyCode(int client, const char[] code)
 		g_GlovesDb.Execute(txn, OnGlovesSaved, OnSaveFailed, pack);
 	}
 
-	PrintToChat(client, "%s Saving %d weapon skin(s)%s%s...", PREFIX, weaponCount,
-		knife != -2 ? ", knife" : "", anyGloves ? ", gloves" : "");
+	if (weaponCount > 0 || knife != -2 || anyGloves)
+	{
+		PrintToChat(client, "%s Saving %d weapon skin(s)%s%s...", PREFIX, weaponCount,
+			knife != -2 ? ", knife" : "", anyGloves ? ", gloves" : "");
+	}
 }
 
 // Knife entries in the weapon list: 33..46 and 48..52 (47 is the MP5-SD).
@@ -706,7 +818,7 @@ public void OnWeaponsSaved(Database db, any data, int numQueries, DBResultSet[] 
 		}
 		else
 		{
-			PrintToChat(client, "%s Spawn weapons saved.", PREFIX);
+			PrintToChat(client, "%s Loadout saved.", PREFIX);
 		}
 	}
 	// The timer closes the pack when it's done.
