@@ -22,6 +22,7 @@ services:
     env_file: .env
     volumes:
       - ${SERVER_PATH}:/server
+      - ${STATE_PATH}:/state   # Stop/Start flag, shared with the dashboard
 
   dashboard:
     build: ./dashboard
@@ -32,6 +33,10 @@ services:
     logging: *logging
     depends_on:
       - csgo
+    # Same user as the server, so both can use the shared state folder
+    user: "${CSGO_UID}:${CSGO_GID}"
+    volumes:
+      - ${STATE_PATH}:/state
     # Listed one by one on purpose: .env also contains PORT (the game port),
     # which Next.js would otherwise use as its web port.
     environment:

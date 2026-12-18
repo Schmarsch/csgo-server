@@ -5,7 +5,7 @@ A private Counter-Strike: Global Offensive (legacy, 1.38.8.1) dedicated server i
 - Players join from the **standalone CS:GO** on Steam (App ID **4465480**)
 - Skins, knives and gloves (`!ws`, `!knife`, `!gloves`)
 - Steam Workshop maps (`sm_mapws <id>`)
-- Web dashboard: map change, Workshop maps, game mode, bots, player list with kick, console, restart
+- Web dashboard: map change, Workshop maps, game mode, bots, player list with kick, console, restart, stop/start
 
 ```mermaid
 flowchart LR
@@ -70,6 +70,12 @@ sudo mkdir -p /mnt/games/csgo-server
 sudo chown csgo:csgo /mnt/games/csgo-server
 ```
 
+Also a small folder for the dashboard's Stop/Start switch (`STATE_PATH`):
+
+```bash
+sudo install -d -o csgo -g csgo /srv/csgo-state
+```
+
 ---
 
 ## 2. Install the server files
@@ -81,7 +87,7 @@ git clone git@github.com:Schmarsch/csgo-server.git
 cd csgo-server
 cp .env.example .env
 chmod 600 .env
-# edit .env: SERVER_PATH, CSGO_UID, CSGO_GID, and set UPDATE_ON_START=1
+# edit .env: SERVER_PATH, STATE_PATH, CSGO_UID, CSGO_GID, and set UPDATE_ON_START=1
 sudo docker compose up csgo     # first run downloads ~35 GB, then starts the server
 ```
 
@@ -242,6 +248,7 @@ CS2 took over CS:GO's Workshop (App 730). On the [Workshop page](https://steamco
 | Setting | Default | Meaning |
 |---|---|---|
 | `SERVER_PATH` | | Host folder with the server files |
+| `STATE_PATH` | | Folder (owned by `csgo`) for the Stop/Start switch, shared by both containers |
 | `CSGO_UID` / `CSGO_GID` | | `id -u csgo` / `id -g csgo` on the host |
 | `GSLT` | | Server token for App ID 4465480 |
 | `PORT` | `27016` | Game port (UDP for players, TCP for RCON) |
@@ -308,6 +315,10 @@ Outside Docker, srcds needs `~/.steam/sdk32/steamclient.so` → link it to `stea
 
 **Players of the standalone CS:GO can't join / "STEAM validation rejected"**
 Server must run as App ID 4465480 (the entrypoint writes it into `steam_appid.txt` and `csgo/steam.inf`), the token must be created for **4465480**, and CSGO-Server-Fix (or NoLobbyReservation) must be loaded.
+
+**Stop and Start**
+
+**Stop** in the dashboard creates the file `stopped` in `STATE_PATH` and quits the server. Docker restarts the container, which then waits without starting srcds, so no game port is open and the playit tunnel leads nowhere. **Start** deletes the file, and the server starts within a few seconds. The file survives reboots, so a stopped server stays stopped. Without the dashboard: `sudo -u csgo touch /srv/csgo-state/stopped` to stop (then `sudo docker compose restart csgo`), `sudo -u csgo rm /srv/csgo-state/stopped` to start.
 
 **"Your server needs to be restarted in order to receive the latest update"**
 Shows up without a token. Goes away once a valid `GSLT` is set.

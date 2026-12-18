@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ServerStatus } from "@/lib/server";
 
-type Offline = { online: false; error: string };
+type Offline = { online: false; stopped?: boolean; error: string };
 type Status = ServerStatus | Offline | null;
 type Notice = { kind: "ok" | "error"; text: string } | null;
 type LogLine = { command: string; output: string };
@@ -113,6 +113,7 @@ export default function Dashboard({ maps, modes }: Props) {
   }
 
   const online = status?.online === true ? status : null;
+  const stopped = status?.online === false && status.stopped === true;
   const humans = online?.players.filter((p) => !p.bot) ?? [];
   const bots = online?.players.filter((p) => p.bot) ?? [];
 
@@ -123,7 +124,13 @@ export default function Dashboard({ maps, modes }: Props) {
           <h1>{online?.hostname || "CS:GO Server"}</h1>
           <div className="meta">
             <span className={`badge ${online ? "on" : "off"}`}>
-              {status === null ? "Connecting…" : online ? "Online" : "Offline"}
+              {status === null
+                ? "Connecting…"
+                : online
+                  ? "Online"
+                  : stopped
+                    ? "Stopped"
+                    : "Offline"}
             </span>
             {online && (
               <>
@@ -149,7 +156,7 @@ export default function Dashboard({ maps, modes }: Props) {
         </button>
       </header>
 
-      {status && !status.online && <div className="notice error">{status.error}</div>}
+      {status && !status.online && !stopped && <div className="notice error">{status.error}</div>}
       {notice && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
 
       <div className="grid">
@@ -315,18 +322,46 @@ export default function Dashboard({ maps, modes }: Props) {
 
         <section className="card wide danger-zone">
           <div>
-            <h2>Restart server</h2>
-            <p className="hint">Everyone is disconnected. The server is back in about 30 seconds.</p>
+            <h2>{stopped ? "Server is stopped" : "Server"}</h2>
+            <p className="hint">
+              {stopped
+                ? "Nobody can connect. It stays off, also after a reboot, until you start it."
+                : "Restart: everyone is disconnected, back in about 30 seconds. Stop: off until you press Start."}
+            </p>
           </div>
-          <button
-            className="danger"
-            disabled={busy || !online}
-            onClick={() =>
-              run({ action: "restart" }, "Restart the server? Everyone will be disconnected.")
-            }
-          >
-            Restart
-          </button>
+          {stopped ? (
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => run({ action: "start" })}
+            >
+              Start
+            </button>
+          ) : (
+            <div className="buttons">
+              <button
+                className="danger"
+                disabled={busy || !online}
+                onClick={() =>
+                  run({ action: "restart" }, "Restart the server? Everyone will be disconnected.")
+                }
+              >
+                Restart
+              </button>
+              <button
+                className="danger"
+                disabled={busy || status === null}
+                onClick={() =>
+                  run(
+                    { action: "stop" },
+                    "Stop the server? Everyone will be disconnected and it stays off until you press Start.",
+                  )
+                }
+              >
+                Stop
+              </button>
+            </div>
+          )}
         </section>
       </div>
     </main>

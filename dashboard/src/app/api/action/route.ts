@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isLoggedIn } from "@/lib/auth";
+import { clearStopped, isStopped, markStopped } from "@/lib/power";
 import { rcon, rconFireAndForget } from "@/lib/rcon";
 import { GAME_MODES, isMapName, isWorkshopId, parseStatus, type GameModeKey } from "@/lib/server";
 
@@ -78,6 +79,23 @@ export async function POST(req: Request) {
         await rconFireAndForget("quit");
         return NextResponse.json({
           message: "Server is restarting. It is usually back within 30 seconds.",
+        });
+      }
+
+      case "stop": {
+        // Flag first: when srcds quits, the container restarts and then waits.
+        await markStopped();
+        await rconFireAndForget("quit").catch(() => {});
+        return NextResponse.json({
+          message: "Server stopped. It stays off (also after a reboot) until you press Start.",
+        });
+      }
+
+      case "start": {
+        if (!(await isStopped())) return bad("The server is not stopped.");
+        await clearStopped();
+        return NextResponse.json({
+          message: "Server is starting. It is usually ready within 30 seconds.",
         });
       }
 

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isLoggedIn } from "@/lib/auth";
+import { isStopped } from "@/lib/power";
 import { rcon } from "@/lib/rcon";
 import { cvarValue, modeFromCvars, parseStatus, type ServerStatus } from "@/lib/server";
 
@@ -8,6 +9,10 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   if (!(await isLoggedIn("/api/status"))) {
     return NextResponse.json({ error: "Not logged in" }, { status: 401 });
+  }
+  // Don't try RCON while stopped: it would only fail and log errors.
+  if (await isStopped()) {
+    return NextResponse.json({ online: false, stopped: true, error: "" });
   }
   try {
     const [status, gameType, gameMode, botQuota] = await rcon([

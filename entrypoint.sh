@@ -6,6 +6,21 @@ set -euo pipefail
 SERVER_DIR=/server
 APPID_RUNTIME="${APPID_RUNTIME:-4465480}"
 
+# --- Stopped from the dashboard? Wait for Start ------------------------------
+# The dashboard's Stop button creates this file and quits srcds. Docker then
+# restarts the container, and we wait here (no game port open) until Start
+# removes the file. This also keeps the server off after a reboot.
+STOP_FLAG="${STATE_DIR:-/state}/stopped"
+if [ -e "$STOP_FLAG" ]; then
+  echo "== Server is stopped (dashboard). Waiting for Start..."
+  trap 'exit 0' TERM INT   # let "docker compose down" stop us right away
+  while [ -e "$STOP_FLAG" ]; do
+    sleep 2 & wait $!
+  done
+  trap - TERM INT
+  echo "== Start requested"
+fi
+
 # --- Optional update / first install --------------------------------------
 if [ "${UPDATE_ON_START:-0}" = "1" ]; then
   echo "== Updating CS:GO server (app 740) =="
