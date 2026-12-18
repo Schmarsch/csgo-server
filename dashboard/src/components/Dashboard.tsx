@@ -1,0 +1,318 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ServerStatus } from "@/lib/server";
+
+type Offline = { online: false; error: string };
+type Status = ServerStatus | Offline | null;
+type Notice = { kind: "ok" | "error"; text: string } | null;
+type LogLine = { command: string; output: string };
+
+type Props = {
+  maps: string[];
+  modes: { key: string; label: string }[];
+};
+
+const POLL_MS = 5000;
+
+async function post(body: Record<string, unknown>) {
+  const res = await fetch("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) {
+    window.location.href = "/login";
+    throw new Error("Logged out");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+  return data as { message?: string; output?: string };
+}
+
+export default function Dashboard({ maps, modes }: Props) {
+  const [status, setStatus] = useState<Status>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [busy, setBusy] = useState(false);
+  const [map, setMap] = useState(maps[0]);
+  const [workshopId, setWorkshopId] = useState("");
+  const [botCount, setBotCount] = useState(10);
+  const [command, setCommand] = useState("");
+  const [log, setLog] = useState<LogLine[]>([]);
+  const logEnd = useRef<HTMLDivElement>(null);
+
+  const refresh = useCallback(async () => {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (res.status === 401) {
+      window.location.href = "/login";
+      return;
+    }
+    setStatus(await res.json());
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, POLL_MS);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  useEffect(() => {
+    logEnd.current?.scrollIntoView({ behavior: "smooth" });
+  }, [log]);
+
+  async function run(body: Record<string, unknown>, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const data = await post(body);
+      if (data.message) setNotice({ kind: "ok", text: data.message });
+      setTimeout(refresh, 1500);
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendCommand(e: React.FormEvent) {
+    e.preventDefault();
+    const cmd = command.trim();
+    if (!cmd) return;
+    setCommand("");
+    try {
+      const data = await post({ action: "command", command: cmd });
+      setLog((l) => [...l.slice(-49), { command: cmd, output: data.output ?? "" }]);
+    } catch (err) {
+      setLog((l) => [
+        ...l.slice(-49),
+        { command: cmd, output: `Error: ${err instanceof Error ? err.message : err}` },
+      ]);
+    }
+  }
+
+  async function logout() {
+    await fetch("/api/logout", { method: "POST" });
+    window.location.href = "/login";
+  }
+
+  const online = status?.online === true ? status : null;
+  const humans = online?.players.filter((p) => !p.bot) ?? [];
+  const bots = online?.players.filter((p) => p.bot) ?? [];
+
+  return (
+    <main className="page">
+      <header className="topbar">
+        <div>
+          <h1>{online?.hostname || "CS:GO Server"}</h1>
+          <div className="meta">
+            <span className={`badge ${online ? "on" : "off"}`}>
+              {status === null ? "Connecting…" : online ? "Online" : "Offline"}
+            </span>
+            {online && (
+              <>
+                <span>
+                  Map <strong>{online.map}</strong>
+                </span>
+                <span>
+                  Mode <strong>{modes.find((m) => m.key === online.mode)?.label ?? "Custom"}</strong>
+                </span>
+                <span>
+                  Players{" "}
+                  <strong>
+                    {online.humans}
+                    {online.bots > 0 && ` + ${online.bots} bots`} / {online.maxPlayers}
+                  </strong>
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        <button className="ghost" onClick={logout}>
+          Log out
+        </button>
+      </header>
+
+      {status && !status.online && <div className="notice error">{status.error}</div>}
+      {notice && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+
+      <div className="grid">
+        <section className="card">
+          <h2>Map</h2>
+          <div className="row">
+            <select value={map} onChange={(e) => setMap(e.target.value)} disabled={!online}>
+              {maps.map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+            <button
+              className="primary"
+              disabled={busy || !online}
+              onClick={() => run({ action: "map", map })}
+            >
+              Change
+            </button>
+          </div>
+
+          <h3>Workshop map</h3>
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              run({ action: "workshop", id: workshopId });
+            }}
+          >
+            <input
+              placeholder="Workshop ID, e.g. 123456789"
+              inputMode="numeric"
+              value={workshopId}
+              onChange={(e) => setWorkshopId(e.target.value.replace(/\D/g, ""))}
+              disabled={!online}
+            />
+            <button className="primary" disabled={busy || !online || workshopId.length < 6}>
+              Load
+            </button>
+          </form>
+          <p className="hint">
+            The number after <code>?id=</code> in the Workshop URL. Use CS:GO-era maps (turn on
+            “Show Incompatible Items” in the Workshop).
+          </p>
+        </section>
+
+        <section className="card">
+          <h2>Game mode</h2>
+          <div className="buttons">
+            {modes.map((m) => (
+              <button
+                key={m.key}
+                className={online?.mode === m.key ? "primary" : ""}
+                disabled={busy || !online}
+                onClick={() => run({ action: "mode", mode: m.key })}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <p className="hint">Switching reloads the current map.</p>
+
+          <h3>Bots</h3>
+          <div className="row">
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={botCount}
+              onChange={(e) => setBotCount(Number(e.target.value))}
+              disabled={!online}
+              className="narrow"
+            />
+            <button
+              className="primary"
+              disabled={busy || !online}
+              onClick={() => run({ action: "bots", enabled: true, count: botCount })}
+            >
+              Bots on
+            </button>
+            <button
+              disabled={busy || !online}
+              onClick={() => run({ action: "bots", enabled: false })}
+            >
+              Bots off
+            </button>
+          </div>
+          <p className="hint">
+            Bots fill the server up to this many players.
+            {online && ` Currently: ${online.botQuota > 0 ? `on (${online.botQuota})` : "off"}.`}
+          </p>
+        </section>
+
+        <section className="card wide">
+          <h2>Players</h2>
+          {humans.length === 0 && bots.length === 0 ? (
+            <p className="muted">Nobody is connected.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Steam ID</th>
+                  <th>Time</th>
+                  <th>Ping</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...humans, ...bots].map((p) => (
+                  <tr key={p.userid}>
+                    <td>{p.name}</td>
+                    <td className="mono">{p.steamid}</td>
+                    <td>{p.connected}</td>
+                    <td>{p.ping ?? ""}</td>
+                    <td className="right">
+                      <button
+                        className="danger small"
+                        disabled={busy}
+                        onClick={() =>
+                          run({ action: "kick", userid: p.userid }, `Kick ${p.name}?`)
+                        }
+                      >
+                        Kick
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        <section className="card wide">
+          <h2>Console</h2>
+          <div className="console">
+            {log.length === 0 && (
+              <p className="muted">
+                Run any server command, e.g. <code>status</code>, <code>sm plugins list</code> or{" "}
+                <code>mp_restartgame 1</code>.
+              </p>
+            )}
+            {log.map((l, i) => (
+              <div key={i}>
+                <div className="cmd">&gt; {l.command}</div>
+                <pre>{l.output || "(no output)"}</pre>
+              </div>
+            ))}
+            <div ref={logEnd} />
+          </div>
+          <form className="row" onSubmit={sendCommand}>
+            <input
+              className="mono"
+              placeholder="Command"
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+              disabled={!online}
+            />
+            <button className="primary" disabled={!online || !command.trim()}>
+              Send
+            </button>
+          </form>
+        </section>
+
+        <section className="card wide danger-zone">
+          <div>
+            <h2>Restart server</h2>
+            <p className="hint">Everyone is disconnected. The server is back in about 30 seconds.</p>
+          </div>
+          <button
+            className="danger"
+            disabled={busy || !online}
+            onClick={() =>
+              run({ action: "restart" }, "Restart the server? Everyone will be disconnected.")
+            }
+          >
+            Restart
+          </button>
+        </section>
+      </div>
+    </main>
+  );
+}

@@ -1,0 +1,35 @@
+services:
+  csgo:
+    build:
+      context: .
+      args:
+        CSGO_UID: ${CSGO_UID}
+        CSGO_GID: ${CSGO_GID}
+    image: csgo-legacy-server
+    container_name: csgo
+    network_mode: host        # game ports work exactly like on the host
+    stdin_open: true          # lets you type into the server console
+    tty: true                 #   via: docker attach csgo
+    restart: unless-stopped   # also what makes "Restart" in the dashboard work
+    env_file: .env
+    volumes:
+      - ${SERVER_PATH}:/server
+
+  dashboard:
+    build: ./dashboard
+    image: csgo-dashboard
+    container_name: csgo-dashboard
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - csgo
+    # Listed one by one on purpose: .env also contains PORT (the game port),
+    # which Next.js would otherwise use as its web port.
+    environment:
+      PORT: ${DASHBOARD_PORT:-8080}
+      HOSTNAME: 0.0.0.0
+      RCON_HOST: ${RCON_HOST:-127.0.0.1}
+      RCON_PORT: ${PORT:-27016}
+      RCON_PASSWORD: ${RCON_PASSWORD}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+      DEBUG_AUTH: ${DEBUG_AUTH:-0}

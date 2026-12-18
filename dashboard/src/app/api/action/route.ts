@@ -1,0 +1,102 @@
+import { NextResponse } from "next/server";
+import { isLoggedIn } from "@/lib/auth";
+import { rcon, rconFireAndForget } from "@/lib/rcon";
+import { GAME_MODES, isMapName, isWorkshopId, parseStatus, type GameModeKey } from "@/lib/server";
+
+export const dynamic = "force-dynamic";
+
+type Body = {
+  action?: string;
+  map?: string;
+  id?: string;
+  mode?: string;
+  userid?: number;
+  enabled?: boolean;
+  count?: number;
+  command?: string;
+};
+
+function bad(message: string) {
+  return NextResponse.json({ error: message }, { status: 400 });
+}
+
+export async function POST(req: Request) {
+  if (!(await isLoggedIn("/api/action"))) {
+    return NextResponse.json({ error: "Not logged in" }, { status: 401 });
+  }
+  const body = (await req.json().catch(() => ({}))) as Body;
+
+  try {
+    switch (body.action) {
+      case "map": {
+        if (!body.map || !isMapName(body.map)) return bad("Invalid map name.");
+        await rcon([`changelevel ${body.map}`]);
+        return NextResponse.json({ message: `Changing map to ${body.map}…` });
+      }
+
+      case "workshop": {
+        const id = String(body.id ?? "").trim();
+        if (!isWorkshopId(id)) return bad("A Workshop ID is a number, e.g. 123456789.");
+        const [out] = await rcon([`sm_mapws ${id}`]);
+        return NextResponse.json({
+          message: out.trim() || `Downloading Workshop map ${id}. The map changes when it is ready.`,
+        });
+      }
+
+      case "mode": {
+        const key = body.mode as GameModeKey;
+        const mode = GAME_MODES[key];
+        if (!mode) return bad("Unknown game mode.");
+        const [status] = await rcon(["status"]);
+        const current = parseStatus(status).map || "de_dust2";
+        await rcon([
+          `game_type ${mode.type}`,
+          `game_mode ${mode.mode}`,
+          `changelevel ${current}`,
+        ]);
+        return NextResponse.json({ message: `Switching to ${mode.label} on ${current}…` });
+      }
+
+      case "kick": {
+        const userid = Number(body.userid);
+        if (!Number.isInteger(userid) || userid < 1) return bad("Invalid player.");
+        await rcon([`kickid ${userid} "Kicked by admin"`]);
+        return NextResponse.json({ message: "Player kicked." });
+      }
+
+      case "bots": {
+        if (body.enabled) {
+          const count = Math.min(Math.max(Number(body.count) || 10, 1), 20);
+          await rcon(["bot_quota_mode fill", `bot_quota ${count}`]);
+          return NextResponse.json({ message: `Bots on: filling up to ${count} players.` });
+        }
+        await rcon(["bot_quota 0", "bot_kick"]);
+        return NextResponse.json({ message: "Bots off." });
+      }
+
+      case "restart": {
+        await rconFireAndForget("quit");
+        return NextResponse.json({
+          message: "Server is restarting. It is usually back within 30 seconds.",
+        });
+      }
+
+      case "command": {
+        const command = String(body.command ?? "").trim();
+        if (!command || command.length > 500 || /[\r\n]/.test(command)) {
+          return bad("Enter a single command.");
+        }
+        const [out] = await rcon([command]);
+        return NextResponse.json({ output: out });
+      }
+
+      default:
+        return bad("Unknown action.");
+    }
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 502 },
+    );
+  }
+}
