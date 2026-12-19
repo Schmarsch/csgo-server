@@ -17,7 +17,7 @@
 #pragma newdecls required
 #pragma dynamic 65536
 
-#define PLUGIN_VERSION "1.3.0"
+#define PLUGIN_VERSION "1.3.1"
 
 #define CODE_VERSION   1
 #define MAX_PARTS      10
@@ -94,6 +94,7 @@ char g_Parts[MAXPLAYERS + 1][MAX_PARTS][PART_LEN + 1];
 int g_PartsTotal[MAXPLAYERS + 1];
 float g_PartsTime[MAXPLAYERS + 1];
 float g_LastApply[MAXPLAYERS + 1];
+float g_ConnectTime[MAXPLAYERS + 1];
 // Code sent before Steam confirmed the player's ID; applied once it does.
 char g_Pending[MAXPLAYERS + 1][MAX_CODE];
 
@@ -121,6 +122,7 @@ public void OnPluginStart()
 	RegConsoleCmd("sm_lo", Command_Lo, "Apply a loadout code: sm_lo <part>/<total> <data>");
 	RegConsoleCmd("sm_loadout", Command_Lo, "Apply a loadout code: sm_loadout <part>/<total> <data>");
 	RegConsoleCmd("sm_sw", Command_SpawnWeapons, "Turn your deathmatch spawn weapons on or off");
+	RegAdminCmd("sm_lo_auth", Command_AuthStatus, ADMFLAG_GENERIC, "Show which players Steam has confirmed");
 
 	g_GameType = FindConVar("game_type");
 	g_GameMode = FindConVar("game_mode");
@@ -363,6 +365,50 @@ bool IsSqlite(Database db)
 	char ident[16];
 	db.Driver.GetIdentifier(ident, sizeof(ident));
 	return StrEqual(ident, "sqlite");
+}
+
+// Diagnostics for players whose Steam ID never gets confirmed.
+public void OnClientConnected(int client)
+{
+	g_ConnectTime[client] = GetEngineTime();
+}
+
+public void OnClientAuthorized(int client, const char[] auth)
+{
+	if (!IsFakeClient(client))
+	{
+		LogMessage("Steam confirmed %N (%s) %.1f s after connecting", client, auth,
+			GetEngineTime() - g_ConnectTime[client]);
+	}
+}
+
+public Action Command_AuthStatus(int client, int args)
+{
+	int shown = 0;
+	for (int i = 1; i <= MaxClients; i++)
+	{
+		if (!IsClientConnected(i) || IsFakeClient(i))
+		{
+			continue;
+		}
+		char unconfirmed[32];
+		char confirmed[32];
+		if (!GetClientAuthId(i, AuthId_Steam2, unconfirmed, sizeof(unconfirmed), false))
+		{
+			strcopy(unconfirmed, sizeof(unconfirmed), "?");
+		}
+		bool ok = GetClientAuthId(i, AuthId_Steam2, confirmed, sizeof(confirmed), true);
+		ReplyToCommand(client, "%N: %s, %s, connected %.0f s ago%s", i, unconfirmed,
+			ok ? "confirmed by Steam" : "NOT confirmed by Steam",
+			IsClientInGame(i) ? GetClientTime(i) : 0.0,
+			g_Pending[i][0] != '\0' ? ", loadout code waiting" : "");
+		shown++;
+	}
+	if (shown == 0)
+	{
+		ReplyToCommand(client, "No players connected.");
+	}
+	return Plugin_Handled;
 }
 
 public void OnClientDisconnect(int client)
