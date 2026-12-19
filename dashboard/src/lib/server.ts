@@ -7,6 +7,9 @@ export const GAME_MODES = {
   armsrace: { label: "Arms Race", type: 1, mode: 0 },
   demolition: { label: "Demolition", type: 1, mode: 1 },
   deathmatch: { label: "Deathmatch", type: 1, mode: 2 },
+  // No CS:GO round rules on top: for maps that bring their own logic
+  // (hide and seek, minigames, ...).
+  custom: { label: "Custom", type: 3, mode: 0 },
 } as const;
 
 export type GameModeKey = keyof typeof GAME_MODES;

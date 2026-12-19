@@ -317,7 +317,10 @@ export default function Dashboard({ maps, modes }: Props) {
               </button>
             ))}
           </div>
-          <p className="hint">Switching reloads the current map.</p>
+          <p className="hint">
+            Switching reloads the current map. Custom is for maps with their own rules, e.g. hide and
+            seek.
+          </p>
 
           <h3>Bots</h3>
           <div className="row">
